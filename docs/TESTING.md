@@ -1,0 +1,60 @@
+# Testing Nova-Core
+
+There are two kinds of results, always reported separately:
+
+- **Mock**: the full automated suite. A fake model backend stands in for Ollama, so it runs
+  anywhere (including CI) and is deterministic. It proves the contract, not model quality.
+- **Live**: real Ollama with real Qwen3 weights on real hardware. Needs a machine with the
+  models pulled. CI runners have no GPU and no models, so live results only come from a
+  manual run.
+
+## Mock suite
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v -rs
+```
+
+Covers: auth (token, host, origin, CORS, rotation, log redaction), required and invalid
+modes and ids, mode isolation with identical conversation ids (history and memory), Start
+fresh and delete (including across a simulated restart and a late response arriving after
+a reset), per-mode wipe, missing runtime, missing model, insufficient memory, timeouts
+(no retry), connection retry limit and recovery, cancellation, busy conversations, chat
+round trip, context limits, English/Dutch handling, and the tool round trip (validation,
+result matching, bounded loop, failed and superseded tools).
+
+The live tests in `tests/test_live.py` are reported as **skipped** in this run.
+
+CI (`.github/workflows/ci.yml`) runs the mock suite on Windows and Ubuntu with Python 3.11,
+3.12 and 3.13, then starts the real server, checks `/v1/health`, checks that
+`nova-core status` reports "not ready" (no Ollama), and stops it.
+
+## Live tests
+
+With Ollama running and the models pulled:
+
+```powershell
+$env:NOVA_LIVE_OLLAMA = "1"
+$env:NOVA_LIVE_MODELS = "qwen3:4b,qwen3:1.7b"
+.\.venv\Scripts\python.exe -m pytest -m live -v -rs
+```
+
+End-to-end smoke against the running service, with timings and hardware info:
+
+```powershell
+# window 1
+.\.venv\Scripts\nova-core.exe serve
+# window 2
+.\.venv\Scripts\python.exe scripts\smoke_live.py --models qwen3:4b,qwen3:1.7b --out smoke-report.json
+```
+
+`smoke-report.json` has pass/fail per check, cold and warm response times per model, OS, CPU,
+RAM, and GPU name and VRAM use (from `nvidia-smi` if present). It contains no chat text and
+no token, so it is safe to attach to an issue. If `nvidia-smi` is not found, the report says
+VRAM was not measured.
+
+## Reporting results
+
+For each run, post: the commit SHA, the exact command, passed/failed/skipped counts, and the
+relevant log lines with private data removed. Label each block **Mock** or **Live**, and for
+live runs include the hardware section of `smoke-report.json`. Say explicitly when a test
+target (for example the RTX 3050 machine) was not available.

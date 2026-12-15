@@ -1,0 +1,135 @@
+# Nova-Core setup (Windows)
+
+This guide is for Windows 10/11. Linux and macOS work the same way with the
+shell commands adjusted.
+
+## Requirements
+
+| Item | Version / note |
+| --- | --- |
+| Python | 3.11, 3.12 or 3.13 (64-bit) from python.org; tick "Add to PATH" |
+| Ollama for Windows | 0.9 or newer (needs the `think` option and tool calls). Check with `ollama --version` |
+| Model | `qwen3:4b` (about 2.6 GB). Optional: `qwen3:1.7b` (about 1.4 GB) |
+| Target hardware | 16 GB RAM, NVIDIA RTX 3050 6 GB. qwen3:4b fits fully in 6 GB VRAM at the default 4096-token context |
+
+Python packages (installed by the script): fastapi, uvicorn, httpx, pydantic.
+Exact ranges are in `pyproject.toml`.
+
+## Install
+
+```powershell
+# 1. Models (uses the weights Ollama already has, downloads only if missing)
+ollama pull qwen3:4b
+ollama pull qwen3:1.7b        # optional
+
+# 2. Nova-Core, from the repo folder
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+## First launch
+
+```powershell
+.\.venv\Scripts\nova-core.exe serve
+```
+
+On first launch Nova-Core creates its data folder `%LOCALAPPDATA%\NovaCore\`:
+
+| File | What it is |
+| --- | --- |
+| `token` | The API token (random, 43 characters). Only your Windows user can read this folder |
+| `nova-core.db` | Chat history and memory (SQLite) |
+| `logs\nova-core.log` | Metadata-only log (no chat text, no token), rotated at 1 MB, 3 kept |
+
+None of these are inside the repo, and `.gitignore` also blocks `*.db`, `token`, model files and logs.
+
+## Token provisioning
+
+- The desktop app reads the token from `%LOCALAPPDATA%\NovaCore\token` and sends
+  `Authorization: Bearer <token>` with every request except `/v1/health`.
+- `nova-core token path` prints where it is; `nova-core token show` prints it.
+- `nova-core token rotate` writes a new one. A running server picks it up on the next
+  request; the desktop app must re-read the file.
+- Never paste the token into issues, logs or chats.
+
+## Health and readiness
+
+```powershell
+nova-core status          # exit code 0 = ready, 1 = not running, 2 = running but not ready
+curl.exe http://127.0.0.1:8765/v1/health
+```
+
+`/v1/status` reports `state`:
+
+| state | Meaning | Fix |
+| --- | --- | --- |
+| `ready` | Ollama reachable, default model installed | |
+| `runtime_unavailable` | Ollama is not running | Start Ollama from the Start menu |
+| `model_missing` | Default model not pulled | `ollama pull qwen3:4b` |
+
+`models.<name>.loaded` tells whether the model is already in memory. The first chat after a
+cold start can take noticeably longer while Ollama loads it.
+
+## Shutdown and restart
+
+- Stop: `nova-core stop` (asks the running server to exit cleanly), or Ctrl+C in its window.
+  In-flight requests are cancelled and nothing partial is saved.
+- Restart: run `nova-core serve` again. History, memory and Start fresh resets persist.
+- Port 8765 busy: another Nova-Core is probably running. `nova-core status` tells you.
+
+## Settings (environment variables)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `NOVA_CORE_MODEL` | `qwen3:4b` | Or `qwen3:1.7b` for lower memory use |
+| `NOVA_CORE_DATA_DIR` | `%LOCALAPPDATA%\NovaCore` | |
+| `NOVA_CORE_OLLAMA_URL` | `http://127.0.0.1:11434` | Must be loopback; remote URLs are refused |
+| `NOVA_CORE_ALLOWED_ORIGINS` | empty | Comma list, e.g. `tauri://localhost`. Requests with any other Origin are refused |
+| `NOVA_CORE_INFERENCE_TIMEOUT` | `120` | Seconds per model call |
+| `NOVA_CORE_NUM_CTX` | `4096` | Context tokens; raising it costs VRAM |
+
+The bind address `127.0.0.1:8765` is fixed in code.
+
+## Version compatibility
+
+- `core_version` (now 0.1.0) follows semver. `api_version` is `1` and every route is under `/v1`.
+- Within API v1, changes are additive only: new optional request fields, new response fields,
+  new error codes. Clients must ignore unknown response fields.
+- A breaking change ships as `/v2` alongside `/v1` for at least one minor release.
+- Every response carries `X-Nova-Api-Version`. The desktop app should check
+  `GET /v1/status` → `api_version == "1"` on start.
+- The database has a `schema_version` (now 1) in its `meta` table for future migrations.
+
+## Upgrade and rollback
+
+Upgrade:
+
+```powershell
+nova-core stop
+Copy-Item "$env:LOCALAPPDATA\NovaCore\nova-core.db" "$env:LOCALAPPDATA\NovaCore\nova-core.db.bak"
+git pull
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+nova-core serve
+```
+
+Rollback to a previous version:
+
+```powershell
+nova-core stop
+git checkout <previous-tag-or-commit>
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+# only if the new version changed the database:
+Copy-Item "$env:LOCALAPPDATA\NovaCore\nova-core.db.bak" "$env:LOCALAPPDATA\NovaCore\nova-core.db" -Force
+nova-core serve
+```
+
+Full uninstall: stop Nova-Core, delete the repo folder and `%LOCALAPPDATA%\NovaCore`
+(this deletes all history and memory).
+
+## Privacy
+
+- Chats go only to Ollama on 127.0.0.1. There is no cloud fallback, and the Ollama URL
+  cannot point anywhere else. Proxy environment variables are ignored for model traffic.
+- Nothing is used for training.
+- Logs contain request ids, routes, status codes, model names and timings only.
+- Deleting a conversation, Start fresh and mode reset remove the text from the database;
+  a mode reset also vacuums the file.
