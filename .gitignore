@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Nova-Core: never commit runtime data, credentials, databases or models
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+token
+*.token
+nova-core-data/
+models/
+*.gguf
+*.safetensors
+smoke-report*.json
+test-results.xml
