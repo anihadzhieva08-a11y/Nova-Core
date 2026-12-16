@@ -24,6 +24,7 @@ from nova_core.engine import ChatEngine, ChatInput, ModelBackend
 from nova_core.errors import NovaError
 from nova_core.llamacpp import LlamaCppClient, LlamaServerProcess
 from nova_core.ollama import OllamaClient
+from nova_core.setup_engine import installed_llama_server
 from nova_core.storage import Store
 from nova_core.tools import ToolRegistry
 
@@ -101,9 +102,10 @@ def make_backend(settings: Settings, command: list[str] | None = None) -> ModelB
     """
     if settings.runtime == "llamacpp":
         process = None
-        if command or settings.llama_server:
+        server = settings.llama_server or installed_llama_server(settings.data_dir)  # set, or installed by setup
+        if command or server:
             process = LlamaServerProcess(
-                command or [settings.llama_server],
+                command or [server],
                 settings.model_dir,
                 port=urlparse(settings.llama_url).port or 80,
                 num_ctx=settings.num_ctx,

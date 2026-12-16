@@ -121,8 +121,21 @@ parent-death signal, so it also ends when Core is killed. A port used by
 another program is refused, never shared, and Core never signals a process it
 did not start itself (no PID files).
 
-There is no `setup` command yet: download llama.cpp and the GGUF yourself (see
-[research/no-ollama.md](research/no-ollama.md) for the files and the SHA-256).
+Install it with one command (online once; Ollama stays the default):
+
+```powershell
+.\.venv\Scripts\nova-core.exe setup --engine llamacpp          # CPU build + qwen3:4b
+.\.venv\Scripts\nova-core.exe setup --engine llamacpp --gpu    # Vulkan build (graphics card)
+.\.venv\Scripts\nova-core.exe setup --engine llamacpp --light  # also qwen3:1.7b
+```
+
+It downloads llama.cpp build `b12939` from GitHub and the official Qwen GGUF from
+Hugging Face (at a fixed commit), and uses a file only when its size and SHA-256
+match `src/nova_core/pins.py`. A failed, interrupted or wrong download is
+deleted and changes nothing: a working install stays as it was, and running the
+setup again continues. It needs about 2.6 GB of free space. Then set
+`NOVA_CORE_RUNTIME=llamacpp` and start Nova-Core again; `NOVA_CORE_LLAMA_SERVER`
+is not needed after setup. Licences: llama.cpp MIT, Qwen3 GGUF Apache-2.0.
 `nova-core doctor` checks the program and the model files.
 
 ## Version compatibility

@@ -121,6 +121,22 @@ def _check_ollama(settings: Settings, rep: _Report) -> bool:
     return ready
 
 
+def cmd_setup(settings: Settings, gpu: bool, light: bool) -> int:
+    """Download the pinned llama.cpp build and model, check their SHA-256 and install them.
+    Does not switch the runtime: Ollama stays the default until NOVA_CORE_RUNTIME=llamacpp."""
+    from nova_core.setup_engine import SetupError, setup_llamacpp
+
+    models = ("qwen3:4b", "qwen3:1.7b") if light else ("qwen3:4b",)
+    try:
+        info = setup_llamacpp(settings.data_dir, settings.model_dir, variant="vulkan" if gpu else "cpu", models=models)
+    except SetupError as exc:
+        print(f"[FAIL] {exc}")
+        return 1
+    print(f"[ OK ] llama.cpp {info['tag']} ({info['variant']}) and {', '.join(models)} are installed and checked.")
+    print("       Nova-Core still uses Ollama. To use llama.cpp, set NOVA_CORE_RUNTIME=llamacpp and start Nova-Core again.")
+    return 0
+
+
 def _check_llamacpp(settings: Settings, rep: _Report) -> bool:
     """The llama.cpp runtime: llama-server and the model files. True when the default model can start.
     Doctor does not start llama-server itself: Nova-Core does that when it starts."""
@@ -128,23 +144,26 @@ def _check_llamacpp(settings: Settings, rep: _Report) -> bool:
 
     from nova_core.config import MODEL_FILES
 
+    from nova_core.setup_engine import installed_llama_server
+
     rep.ok("runtime llama.cpp", f"NOVA_CORE_RUNTIME=llamacpp, llama-server on {settings.llama_url}")
     ready = True
-    if settings.llama_server:
-        if Path(settings.llama_server).is_file():
-            rep.ok("llama-server program", settings.llama_server)
+    server = settings.llama_server or installed_llama_server(settings.data_dir)
+    if server:
+        if Path(server).is_file():
+            rep.ok("llama-server program", server)
         else:
-            rep.fail("llama-server program is missing", f"{settings.llama_server} does not exist. "
-                     "Set NOVA_CORE_LLAMA_SERVER to the full path of llama-server.exe.")
+            rep.fail("llama-server program is missing", f"{server} does not exist. "
+                     "Run 'nova-core setup --engine llamacpp', or set NOVA_CORE_LLAMA_SERVER to llama-server.exe.")
             ready = False
     else:
-        rep.skip("llama-server program", f"NOVA_CORE_LLAMA_SERVER is not set, so Nova-Core uses a llama-server "
-                 f"that is already running on {settings.llama_url}")
+        rep.skip("llama-server program", "not installed: run 'nova-core setup --engine llamacpp'. Until then Nova-Core "
+                 f"uses a llama-server that is already running on {settings.llama_url}")
     for model in SUPPORTED_MODELS:
         path = settings.model_dir / MODEL_FILES[model]
         if path.is_file():
             rep.ok(f"model {model} file", f"{path} ({path.stat().st_size / 1e9:.2f} GB)")
-        elif model == settings.default_model and settings.llama_server:
+        elif model == settings.default_model and server:
             rep.fail(f"model {model} (the default) is missing", f"put {MODEL_FILES[model]} in {settings.model_dir}")
             ready = False
         else:
@@ -246,6 +265,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="print readiness (exit 0 ready, 1 not running, 2 not ready)")
     doc = sub.add_parser("doctor", help="check Python, Ollama, the models and the service, and say how to fix problems")
     doc.add_argument("--chat", action="store_true", help="also send a real test chat and a tool round trip")
+    st = sub.add_parser("setup", help="download and check the llama.cpp engine and Qwen model (opt-in, online once)")
+    st.add_argument("--engine", choices=["llamacpp"], required=True)
+    st.add_argument("--gpu", action="store_true", help="use the Vulkan build (graphics card) instead of the CPU build")
+    st.add_argument("--light", action="store_true", help="also download the smaller qwen3:1.7b model")
     tok = sub.add_parser("token", help="manage the per-user API token")
     tok.add_argument("action", choices=["path", "show", "rotate"])
     args = parser.parse_args(argv)
@@ -262,4 +285,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(settings)
     if args.cmd == "doctor":
         return cmd_doctor(settings, args.chat)
+    if args.cmd == "setup":
+        return cmd_setup(settings, gpu=args.gpu, light=args.light)
     return cmd_token(settings, args.action)
