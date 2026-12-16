@@ -122,6 +122,30 @@ async def test_english_message_gets_english_instruction(client, backend):
     assert "Always reply in English" in backend.last_system()
 
 
+async def test_bulgarian_message_gets_bulgarian_instruction(client, backend):
+    # Live Windows CI: Qwen answered a Bulgarian question in English, because Core told it to.
+    r = await send(client, message="Здравей, Нова! Колко е 2 + 3? Отговори с едно изречение.")
+    assert r.json()["language"] == "bg"
+    assert "на български" in backend.last_system()
+    assert "Always reply in English" not in backend.last_system()
+
+
+async def test_bulgarian_with_latin_words_is_still_bulgarian(client, backend):
+    r = await send(client, message="Можеш ли да отвориш Word и Teams за домашното ми?")
+    assert r.json()["language"] == "bg"
+
+
+async def test_english_with_one_cyrillic_name_stays_english(client, backend):
+    r = await send(client, message="Can you remind me to call Иван tomorrow?")
+    assert r.json()["language"] == "en"
+
+
+async def test_explicit_bulgarian_is_accepted(client, backend):
+    r = await send(client, message="Hello there, how are you?", language="bg")
+    assert r.json()["language"] == "bg"
+    assert "на български" in backend.last_system()
+
+
 async def test_ambiguous_message_keeps_conversation_language(client, backend):
     await send(client, message="Wat moet ik vandaag nog doen?")
     r = await send(client, message="OK")

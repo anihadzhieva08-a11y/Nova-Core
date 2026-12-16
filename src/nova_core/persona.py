@@ -1,10 +1,10 @@
-"""Nova's personality, mode tone and language handling (English and Dutch)."""
+"""Nova's personality, mode tone and language handling (English, Dutch and Bulgarian)."""
 
 from __future__ import annotations
 
 import re
 
-LANGUAGES = ("en", "nl")
+LANGUAGES = ("en", "nl", "bg")
 
 _BASE = (
     "You are Nova, a warm, sharp and concise personal assistant. You run entirely on the user's own "
@@ -27,6 +27,7 @@ _MODE = {
 _LANG = {
     "en": "Always reply in English.",
     "nl": "Antwoord altijd in het Nederlands (Always reply in Dutch).",
+    "bg": "Винаги отговаряй на български език (Always reply in Bulgarian).",
 }
 
 _TOOLS = (
@@ -52,9 +53,14 @@ _EN_WORDS = frozenset(
     "there and it do does we be will".split()
 )
 _WORD = re.compile(r"[a-zA-ZÀ-ÿ']+")
+_CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+_LATIN = re.compile(r"[a-zA-ZÀ-ÿ]")
 
 
 def detect_language(text: str, fallback: str = "en") -> str:
+    # Bulgarian is written in Cyrillic: more Cyrillic than Latin letters means Bulgarian.
+    if len(_CYRILLIC.findall(text)) > len(_LATIN.findall(text)):
+        return "bg"
     words = [w.lower() for w in _WORD.findall(text)]
     nl = sum(1 for w in words if w in _NL_WORDS)
     en = sum(1 for w in words if w in _EN_WORDS)
@@ -87,4 +93,5 @@ def strip_thinking(text: str) -> str:
 TOOL_LIMIT_FALLBACK = {
     "en": "I couldn't finish this within the allowed number of steps, so nothing further was done.",
     "nl": "Het lukte niet binnen het toegestane aantal stappen, dus er is verder niets gedaan.",
+    "bg": "Не успях да завърша това в позволения брой стъпки, затова нищо повече не беше направено.",
 }
