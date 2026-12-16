@@ -84,7 +84,7 @@ def run(tmp_path, pinned, **kw):
 
 
 def leftovers(folder: Path) -> list[str]:
-    return sorted(p.name for p in folder.rglob("*") if p.name.endswith(".part") or p.name.startswith((".new-", ".old-", ".download-")))
+    return sorted(p.name for p in folder.rglob("*") if p.name.endswith(".part") or p.name.startswith((".new-", ".old-", ".bad-", ".download-")))
 
 
 def test_setup_installs_checked_files_and_keeps_ollama_default(tmp_path, pinned):
@@ -274,3 +274,45 @@ def test_damaged_engine_is_repaired_even_when_the_marker_matches(tmp_path, pinne
     assert ENGINE_URL in pinned["state"]["requests"]  # it noticed and downloaded the engine again
     assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server" and (dest / "ggml.dll").is_file()
     assert leftovers(tmp_path / "data") == []
+
+
+def test_damaged_engine_with_checked_backup_keeps_the_backup_even_when_the_swap_fails(tmp_path, pinned, monkeypatch):
+    """ChatGPT's combined case: a valid .old-* copy is still there (cleanup was interrupted), the engine in
+    place is damaged, and moving a new folder in would fail. The checked backup must not be lost."""
+    import nova_core.setup_engine as se
+
+    run(tmp_path, pinned)
+    data = tmp_path / "data"
+    dest = engine_dir(tmp_path)
+    old = data / "engine" / ".old-llama-bTEST-cpu"
+    shutil.copytree(dest, old)  # a complete, checked backup
+    (dest / "llama-server.exe").write_bytes(b"MZ damaged")
+    real_replace = se.os.replace
+
+    def deny_new_folder(src, dst):
+        if Path(src).name.startswith(".new-"):
+            raise PermissionError("in use")
+        return real_replace(src, dst)
+
+    pinned["state"]["requests"].clear()
+    with monkeypatch.context() as m:
+        m.setattr(se.os, "replace", deny_new_folder)
+        run(tmp_path, pinned)  # no new folder is needed: the backup is used
+    assert ENGINE_URL not in pinned["state"]["requests"]
+    assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server"
+    assert installed_llama_server(data) == str(dest / "llama-server.exe")
+    assert not old.exists() and leftovers(data) == []
+
+
+def test_damaged_engine_and_damaged_backup_still_repairs_by_download(tmp_path, pinned):
+    run(tmp_path, pinned)
+    data = tmp_path / "data"
+    dest = engine_dir(tmp_path)
+    old = data / "engine" / ".old-llama-bTEST-cpu"
+    shutil.copytree(dest, old)
+    (old / "ggml.dll").unlink()  # the backup is not complete either
+    (dest / "llama-server.exe").write_bytes(b"MZ damaged")
+    pinned["state"]["requests"].clear()
+    run(tmp_path, pinned)
+    assert ENGINE_URL in pinned["state"]["requests"]
+    assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server" and leftovers(data) == []

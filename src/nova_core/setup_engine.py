@@ -157,6 +157,16 @@ def _install_engine(client: httpx.Client, engine_root: Path, variant: str, say: 
     old = engine_root / f".old-{dest.name}"
     fresh = engine_root / f".new-{dest.name}"
     _recover_swap(dest, old, say)
+    if not _engine_ok(dest, pin["sha256"]) and _engine_ok(old, pin["sha256"]):
+        # The engine in place is damaged but a checked backup is still there (cleanup was
+        # interrupted): use the backup instead of deleting it.
+        bad = engine_root / f".bad-{dest.name}"
+        shutil.rmtree(bad, ignore_errors=True)
+        if dest.exists():
+            os.replace(dest, bad)
+        os.replace(old, dest)
+        shutil.rmtree(bad, ignore_errors=True)
+        say(f"The llama.cpp engine in {dest.name} was damaged; put back the checked copy from the last update.")
     if _engine_ok(dest, pin["sha256"]):
         shutil.rmtree(old, ignore_errors=True)  # only now: the engine in place is complete
         say(f"llama.cpp {pins.LLAMA_CPP_TAG} ({variant}) is already installed and checked.")
@@ -172,7 +182,7 @@ def _install_engine(client: httpx.Client, engine_root: Path, variant: str, say: 
         if not (fresh / SERVER_EXE).is_file():
             raise SetupError(f"The llama.cpp zip has no {SERVER_EXE}. Not installed.")
         _write_marker(fresh, pin["sha256"])
-        shutil.rmtree(old, ignore_errors=True)  # safe: dest exists here (recovered above if needed)
+        shutil.rmtree(old, ignore_errors=True)  # safe: a checked backup was already used above; this one is not valid
         moved = False
         if dest.exists():
             os.replace(dest, old)  # keep the previous files until the new folder is in place

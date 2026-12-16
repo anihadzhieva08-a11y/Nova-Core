@@ -3,6 +3,15 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.7] - unreleased
+
+### Fixed
+- `nova-core setup` (ChatGPT's QA): when the engine in place was damaged and a complete, checked
+  backup (`.old-*`, left by an interrupted clean-up) was still there, the setup deleted that backup
+  before downloading; if the new folder then could not be moved in, the damaged files came back.
+  Now a checked backup is put in place first (no download needed), and only an invalid backup is
+  ever deleted.
+
 ## [0.1.6] - unreleased
 
 ### Fixed
