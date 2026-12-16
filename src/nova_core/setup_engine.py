@@ -31,6 +31,7 @@ import httpx
 from nova_core import pins
 
 SERVER_EXE = "llama-server.exe"
+MARKER = ".nova-pin"  # in the engine folder: the zip's SHA-256 and the SHA-256 of every unpacked file
 INSTALLED = "installed.json"
 CHUNK = 1 << 20
 
@@ -119,28 +120,70 @@ def _safe_extract(archive: Path, folder: Path) -> None:
         zf.extractall(folder)
 
 
+def _engine_files(folder: Path) -> dict[str, str]:
+    """SHA-256 of every file in the engine folder (except the marker), by its path inside the folder."""
+    return {p.relative_to(folder).as_posix(): file_sha256(p)
+            for p in sorted(folder.rglob("*")) if p.is_file() and p.name != MARKER}
+
+
+def _write_marker(folder: Path, zip_sha256: str) -> None:
+    (folder / MARKER).write_text(json.dumps({"zip_sha256": zip_sha256, "files": _engine_files(folder)}, indent=1))
+
+
+def _engine_ok(folder: Path, zip_sha256: str) -> bool:
+    """True when the folder is the pinned build AND every file is still exactly as unpacked
+    (a damaged or missing llama-server.exe or DLL is found, even when the marker still matches)."""
+    try:
+        marker = json.loads((folder / MARKER).read_text())
+        files = marker["files"]
+        if marker["zip_sha256"] != zip_sha256 or SERVER_EXE not in files:
+            return False
+        return all((folder / name).is_file() and file_sha256(folder / name) == digest for name, digest in files.items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _recover_swap(dest: Path, old: Path, say: Callable[[str], None]) -> None:
+    """An earlier swap was interrupted between moving the old engine away and putting the new one
+    in place: put the old engine back before anything else (never delete it first)."""
+    if old.exists() and not dest.exists():
+        os.replace(old, dest)
+        say(f"Put back the llama.cpp engine from an interrupted update ({dest.name}).")
+
+
 def _install_engine(client: httpx.Client, engine_root: Path, variant: str, say: Callable[[str], None]) -> Path:
     pin = pins.ENGINES[variant]
     dest = engine_root / f"llama-{pins.LLAMA_CPP_TAG}-{variant}"
-    marker = dest / ".nova-pin"
-    if (dest / SERVER_EXE).is_file() and marker.is_file() and marker.read_text().strip() == pin["sha256"]:
-        say(f"llama.cpp {pins.LLAMA_CPP_TAG} ({variant}) is already installed.")
+    old = engine_root / f".old-{dest.name}"
+    fresh = engine_root / f".new-{dest.name}"
+    _recover_swap(dest, old, say)
+    if _engine_ok(dest, pin["sha256"]):
+        shutil.rmtree(old, ignore_errors=True)  # only now: the engine in place is complete
+        say(f"llama.cpp {pins.LLAMA_CPP_TAG} ({variant}) is already installed and checked.")
         return dest / SERVER_EXE
+    if dest.exists():
+        say(f"The llama.cpp engine in {dest.name} is incomplete or changed: repairing it.")
     archive = engine_root / f".download-{variant}.zip"
     say(f"Downloading llama.cpp {pins.LLAMA_CPP_TAG} ({variant}), {pin['size'] / 1e6:.0f} MB")
     download_verified(client, pin["url"], archive, pin["size"], pin["sha256"], say)
-    fresh = engine_root / f".new-{dest.name}"
     shutil.rmtree(fresh, ignore_errors=True)
     try:
         _safe_extract(archive, fresh)
         if not (fresh / SERVER_EXE).is_file():
             raise SetupError(f"The llama.cpp zip has no {SERVER_EXE}. Not installed.")
-        (fresh / ".nova-pin").write_text(pin["sha256"])
-        old = engine_root / f".old-{dest.name}"
-        shutil.rmtree(old, ignore_errors=True)
+        _write_marker(fresh, pin["sha256"])
+        shutil.rmtree(old, ignore_errors=True)  # safe: dest exists here (recovered above if needed)
+        moved = False
         if dest.exists():
             os.replace(dest, old)  # keep the previous files until the new folder is in place
-        os.replace(fresh, dest)
+            moved = True
+        try:
+            os.replace(fresh, dest)
+        except OSError as exc:
+            if moved and not dest.exists():
+                os.replace(old, dest)  # roll back: the previous engine is used again
+            raise SetupError(f"The new llama.cpp engine could not be put in place ({type(exc).__name__}); "
+                             "the previous one is kept. Close programs that use it and run the setup again.") from None
         shutil.rmtree(old, ignore_errors=True)
     except BaseException:
         shutil.rmtree(fresh, ignore_errors=True)
