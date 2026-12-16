@@ -84,7 +84,7 @@ Request: send exactly one of `message` or `tool_results`.
 | `message` | one of | The user's text |
 | `tool_results` | one of | Results for every pending tool call (see below) |
 | `model` | no | `"qwen3:4b"` (default) or `"qwen3:1.7b"` |
-| `language` | no | `"auto"` (default), `"en"` or `"nl"` |
+| `language` | no | `"auto"` (default), `"en"`, `"nl"` or `"bg"` (auto: Cyrillic text is Bulgarian) |
 | `request_id` | no | Your id for this request, so you can cancel it before it returns |
 
 The context sent to the model is the last 24 messages / 12,000 characters of the
