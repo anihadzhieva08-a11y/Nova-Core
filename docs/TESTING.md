@@ -28,6 +28,15 @@ CI (`.github/workflows/ci.yml`) runs the mock suite on Windows and Ubuntu with P
 3.12 and 3.13, then starts the real server, checks `/v1/health`, checks that
 `nova-core status` reports "not ready" (no Ollama), and stops it.
 
+## Quick live check (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1
+```
+
+Runs `nova-core doctor --chat` against the running service: every problem comes with a fix.
+Paste its output into the issue (it has no token and no chat text).
+
 ## Live tests
 
 With Ollama running and the models pulled:

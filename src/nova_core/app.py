@@ -145,6 +145,16 @@ def create_app(
             details.append({"loc": loc, "msg": e.get("msg", ""), "type": e.get("type", "")})
         return _err(NovaError(code, 422, "The request is not valid.", details=details), request)
 
+    @app.exception_handler(Exception)
+    async def _unexpected_error(request: Request, exc: Exception):
+        # Last safety net: a bug must still give the documented error shape, never a bare 500.
+        # Only the exception type is logged, never its text (it could contain chat text).
+        log.error("unexpected %s on %s", type(exc).__name__, request.url.path)
+        return _err(
+            NovaError("internal_error", 500, "Nova-Core hit an unexpected problem. Nothing was saved.", retryable=True),
+            request,
+        )
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         rid = request.headers.get("x-request-id")
@@ -199,7 +209,8 @@ def create_app(
             "api_version": API_VERSION,
             "state": state,
             "ready": state == "ready",
-            "runtime": {"name": "ollama", "reachable": probe.reachable, "version": probe.version},
+            "runtime": {"name": "ollama", "reachable": probe.reachable, "version": probe.version,
+                        "problem": probe.problem},
             "default_model": settings.default_model,
             "models": models,
             "modes": ["work", "personal"],

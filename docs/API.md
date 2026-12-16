@@ -35,7 +35,8 @@ All errors have the same shape:
 | 503 | `model_missing` | Model not pulled | after `ollama pull` |
 | 503 | `insufficient_memory` | Ollama could not load the model | yes, or use 1.7B |
 | 504 | `inference_timeout` | No answer within `inference_timeout_s` (default 120 s, never retried by Core) | yes |
-| 502 | `runtime_error`, `empty_response` | Ollama failed or answered nothing | yes |
+| 502 | `runtime_error`, `empty_response` | Ollama failed, answered nothing, or answered in the wrong shape | yes |
+| 500 | `internal_error` | A bug in Core; nothing was saved | yes |
 
 A failed chat request never writes anything to history.
 
@@ -185,8 +186,32 @@ Rules:
   tells the model it failed and lists it in `rejected_tool_calls`.
 - Sending a new `message` while calls are pending records them as "not executed".
 
-The current mock tools are listed by `GET /v1/tools`: `get_current_time`, `open_application`,
+The current tools are listed by `GET /v1/tools`: `get_current_time`, `open_application`,
 `create_reminder`.
+
+### Desktop adapter contract
+
+[`contract/desktop-tools.json`](../contract/desktop-tools.json) is the shared table of how the
+Nova desktop app handles each Core tool call. Core's tests and the desktop app's tests both
+read it.
+
+| Core call | Desktop | Notes |
+| --- | --- | --- |
+| `open_application(name)` | `open_app(app)` | `name` is matched case-insensitively to `word`, `excel`, `powerpoint`, `outlook`, `teams` or `onedrive` (also "Microsoft Word", "Power Point"). Anything else: `ok: false`, nothing opened. |
+| `create_reminder(text, due)` | `add_reminder(text, when)` | `when` is local `YYYY-MM-DDTHH:MM`. A `due` with `Z` or an offset is converted to the PC's time zone; without one it is already local; a date alone means 09:00. |
+| `get_current_time(timezone?)` | answered by the app itself | `{"local_time", "timezone", "weekday"}`; an unknown zone is `ok: false`. Read-only, no approval needed. |
+
+Outcomes: a desktop result text that starts with `Error` is sent as `ok: false` with that text;
+anything else as `ok: true, output: {"result": text}`. A call skipped because the user pressed
+Stop is `ok: false, error: "not executed: stopped by the user"`.
+
+### Unexpected answers from Ollama
+
+If Ollama (or something else on its port) answers with JSON of the wrong shape, for example
+`[]`, `/v1/status` reports `ready: false`, `state: "runtime_unavailable"` and a short
+`runtime.problem`, and `/v1/chat` returns `502 runtime_error` with `details.problem`. Nothing is
+saved, pending tool calls stay pending, and both recover as soon as Ollama answers normally.
+Any other unexpected failure returns `500 internal_error` in the usual error shape.
 
 ### Timeout
 

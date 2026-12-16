@@ -8,6 +8,7 @@ import pytest
 
 from conftest import reply, send
 from nova_core.errors import NovaError, inference_timeout, model_missing, runtime_unavailable
+from nova_core import __version__
 from nova_core.ollama import OllamaClient, RuntimeProbe
 
 
@@ -124,7 +125,7 @@ async def test_probe_states():
 async def test_status_ready(client):
     body = (await client.get("/v1/status")).json()
     assert body["state"] == "ready" and body["ready"] is True
-    assert body["api_version"] == "1" and body["core_version"] == "0.1.0"
+    assert body["api_version"] == "1" and body["core_version"] == __version__
     assert body["cloud_fallback"] is False
     assert body["models"]["qwen3:1.7b"]["installed"] is True
 

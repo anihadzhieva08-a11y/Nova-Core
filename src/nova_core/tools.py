@@ -56,7 +56,10 @@ DEFAULT_TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         name="open_application",
-        description="Open an application on the user's computer. The user must approve it first.",
+        description=(
+            "Open an application on the user's computer. Nova can open Word, Excel, PowerPoint, Outlook, "
+            "Teams or OneDrive; anything else is refused by the desktop app."
+        ),
         parameters={
             "type": "object",
             "properties": {
