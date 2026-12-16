@@ -155,13 +155,14 @@ def test_zip_without_server_or_with_unsafe_path_is_refused(tmp_path, pinned, mon
 
 
 def test_redirect_to_other_host_or_http_is_refused(tmp_path, pinned):
-    for target in ("https://evil.example/model.gguf", "http://huggingface.co/model.gguf"):
+    for target in ("https://evil.example/model.gguf", "http://huggingface.co/model.gguf",
+                   "https://hf.co.evil.example/model.gguf", "https://evilhf.co/model.gguf"):
         pinned["state"]["redirect"][MODEL_URL] = target
         with pytest.raises(SetupError, match="not an official source"):
             run(tmp_path, pinned)
         assert target not in pinned["state"]["requests"]
-    # a redirect to an allowed CDN host is followed
-    cdn = "https://cas-bridge.xethub.hf.co/file/Qwen3-4B-Q4_K_M.gguf"
+    # a redirect to Hugging Face's regional download server is followed (seen in the real run)
+    cdn = "https://us.aws.cdn.hf.co/repos/x/Qwen3-4B-Q4_K_M.gguf"
     pinned["web"][cdn] = GOOD_MODEL
     pinned["state"]["redirect"][MODEL_URL] = cdn
     run(tmp_path, pinned)
@@ -189,7 +190,7 @@ def test_real_pins_are_complete():
     real = reload(pins)
     for pin in list(real.ENGINES.values()) + list(real.MODELS.values()):
         assert pin["size"] > 0 and len(pin["sha256"]) == 64
-        assert pin["url"].startswith("https://") and httpx.URL(pin["url"]).host in real.ALLOWED_HOSTS
+        assert pin["url"].startswith("https://") and real.is_allowed_host(httpx.URL(pin["url"]).host)
     assert real.MODELS["qwen3:4b"]["sha256"] == "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
 
 

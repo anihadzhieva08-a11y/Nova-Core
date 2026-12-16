@@ -41,7 +41,14 @@ MODELS: dict[str, dict] = {
 }
 
 # Downloads may only come from (and be redirected to) these hosts, over https.
+# Hugging Face's download servers differ per region (for example us.aws.cdn.hf.co), so its
+# own domains are allowed by ending. The SHA-256 check is what proves the file is right.
 ALLOWED_HOSTS = frozenset({
-    "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
-    "huggingface.co", "cdn-lfs.huggingface.co", "cdn-lfs.hf.co", "cas-bridge.xethub.hf.co",
+    "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "huggingface.co",
 })
+ALLOWED_HOST_ENDINGS = (".hf.co", ".huggingface.co")
+
+
+def is_allowed_host(host: str | None) -> bool:
+    host = (host or "").lower()
+    return host in ALLOWED_HOSTS or host.endswith(ALLOWED_HOST_ENDINGS)

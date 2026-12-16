@@ -46,7 +46,7 @@ def _check_pin(name: str, pin: dict) -> None:
 
 def _check_url(url: str) -> None:
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in pins.ALLOWED_HOSTS:
+    if parsed.scheme != "https" or not pins.is_allowed_host(parsed.hostname):
         raise SetupError(f"Refused to download from {parsed.scheme}://{parsed.hostname}: not an official source.")
 
 
