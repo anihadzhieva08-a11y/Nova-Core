@@ -6,10 +6,10 @@ the HTTP API has its own major version (`/v1`).
 ## [0.1.4] - unreleased
 
 ### Fixed
-- llama.cpp runtime start-up (ChatGPT's QA): the "is port 8766 free?" check is now a plain TCP
-  connect instead of an HTTP `/health` call. A program that accepts connections but does not speak
-  HTTP (or stays silent) now also blocks the start. Only "connection refused" counts as free; any
-  other answer is treated as busy. No llama-server is started and nothing is signalled.
+- llama.cpp runtime start-up (ChatGPT's QA): the "is port 8766 free?" check no longer asks HTTP
+  `/health`. Core tries to take the port itself (a socket bind, exclusive on Windows); if that fails
+  for any reason the port counts as busy. A program that accepts connections but does not speak
+  HTTP (or stays silent) now also blocks the start. No llama-server is started and nothing is signalled.
 
 ## [0.1.3] - unreleased
 

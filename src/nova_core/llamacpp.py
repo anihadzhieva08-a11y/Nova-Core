@@ -25,6 +25,7 @@ import logging
 import os
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -242,20 +243,21 @@ class LlamaServerProcess:
             await self._start(model, path)
 
     async def _port_in_use(self) -> bool:
-        """True when anything listens on the port, HTTP or not (a plain TCP connect).
-        Only a clear "connection refused" counts as free; any other answer is treated as busy."""
+        """True when any program holds the port, HTTP or not. We try to take the port ourselves:
+        if that fails for any reason, it counts as busy (fail closed). Quick and the same on
+        Windows and Linux (a TCP connect to a closed port takes seconds on Windows)."""
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            _reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", self.port), timeout=2.0)
-        except ConnectionRefusedError:
+            if sys.platform == "win32":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # no sharing with anyone
+            else:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # still fails next to any listener
+            probe.bind(("127.0.0.1", self.port))
             return False
-        except (OSError, asyncio.TimeoutError):
-            return True  # not sure: fail closed, never start next to an unknown program
-        writer.close()
-        try:
-            await writer.wait_closed()
         except OSError:
-            pass
-        return True
+            return True
+        finally:
+            probe.close()
 
     async def _start(self, model: str, path: Path) -> None:
         # A busy port is always refused. Core never stops or signals a process it did not start
