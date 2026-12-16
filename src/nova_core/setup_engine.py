@@ -76,6 +76,7 @@ def download_verified(client: httpx.Client, url: str, target: Path, size: int, s
             with client.stream("GET", url) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
                     url = urljoin(url, resp.headers["location"])
+                    say(f"  {target.name}: download continues at {urlparse(url).hostname}")
                     continue
                 if resp.status_code != 200:
                     raise SetupError(f"The download of {target.name} failed (HTTP {resp.status_code}). Try again later.")
