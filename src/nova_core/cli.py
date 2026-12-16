@@ -128,7 +128,9 @@ def cmd_setup(settings: Settings, gpu: bool, light: bool) -> int:
 
     models = ("qwen3:4b", "qwen3:1.7b") if light else ("qwen3:4b",)
     try:
-        info = setup_llamacpp(settings.data_dir, settings.model_dir, variant="vulkan" if gpu else "cpu", models=models)
+        # flush=True: every line shows at once, also when the output goes to a log file
+        info = setup_llamacpp(settings.data_dir, settings.model_dir, variant="vulkan" if gpu else "cpu", models=models,
+                              say=lambda line: print(line, flush=True))
     except SetupError as exc:
         print(f"[FAIL] {exc}")
         return 1

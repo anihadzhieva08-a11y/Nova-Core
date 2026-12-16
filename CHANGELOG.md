@@ -3,6 +3,24 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.9] - unreleased
+
+### Added
+- `.github/workflows/live-windows.yml` (ChatGPT's ask): a real CPU-only Qwen3-4B chat on a clean
+  Windows runner with no Ollama. Core data lives in a temporary folder; `nova-core setup --engine
+  llamacpp` downloads the pinned files; then Windows Firewall blocks all non-loopback outbound
+  traffic of Python, nova-core and llama-server (the block is proven before the model starts);
+  `scripts/smoke_live.py` runs the live checks; Core stops and no llama-server may be left.
+  This is a CI check, not the desktop QA with the Nova app on a real PC.
+- `scripts/smoke_live.py`: a Bulgarian chat check (answer must use Cyrillic) and a cancel check
+  (a running answer is cancelled: 409 `cancelled`, nothing saved, the next chat still works).
+
+### Fixed
+- `nova-core setup`: an interrupted or stalled download (timeout, dropped connection) is tried
+  again, 3 tries in all, each from the start and still checked by size and SHA-256. Found by the
+  first live Windows run: github.com gave a 60 s ReadTimeout for the llama.cpp zip right after
+  the model download. Setup output is now flushed line by line.
+
 ## [0.1.8] - unreleased
 
 ### Fixed

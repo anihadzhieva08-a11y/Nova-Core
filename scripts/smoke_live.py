@@ -1,4 +1,5 @@
-"""Live smoke test against a RUNNING Nova-Core (nova-core serve) and real Ollama.
+"""Live smoke test against a RUNNING Nova-Core (nova-core serve) and a real model
+(Ollama, or llama.cpp with NOVA_CORE_RUNTIME=llamacpp).
 
     python scripts/smoke_live.py --models qwen3:4b,qwen3:1.7b --out smoke-report.json
 
@@ -17,6 +18,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -146,12 +148,65 @@ def main() -> int:
                 c.delete(f"/v1/conversations/{mode}/{cid}")
             return "ok"
 
+        def chat_bg(model=model):
+            # Bulgarian in its own conversation, so the isolation counts above stay the same.
+            # The question needs a sentence in words (a bare "2 + 3 = 5" has no letters at all).
+            # Only letter counts go into the report, never the answer itself.
+            bcid = "smoke-bg-" + uuid.uuid4().hex[:6]
+            r = c.post("/v1/chat", json={"mode": "work", "conversation_id": bcid, "model": model,
+                                         "message": "Здравей, Нова! Какво можеш да правиш? Отговори с едно кратко изречение."})
+            assert r.status_code == 200, r.json()["error"]["code"]
+            text = (r.json().get("message") or {}).get("content") or ""
+            cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+            lat = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+            for mode in ("work", "personal"):
+                c.delete(f"/v1/conversations/{mode}/{bcid}")
+            detail = {"model_ms": r.json()["timings"]["model_ms"], "language": r.json()["language"],
+                      "cyrillic_letters": cyr, "latin_letters": lat}
+            assert r.json()["language"] == "bg" and cyr > lat, detail
+            return detail
+
+        def cancel(model=model):
+            # Start a long answer in the background, cancel it, and check that it ends with
+            # 409 "cancelled", that nothing was saved, and that the next chat still works.
+            ccid = "smoke-cancel-" + uuid.uuid4().hex[:6]
+            rid = "smoke-rid-" + uuid.uuid4().hex[:8]
+            box: dict = {}
+
+            def long_chat():
+                with httpx.Client(base_url=BASE, headers=c.headers, trust_env=False, timeout=args.timeout) as c2:
+                    box["r"] = c2.post("/v1/chat", json={
+                        "mode": "work", "conversation_id": ccid, "model": model, "request_id": rid,
+                        "message": "Write a long story of about 400 words about a robot learning to paint."})
+
+            t = threading.Thread(target=long_chat)
+            t.start()
+            cancelled_after = None
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 30 and t.is_alive():
+                time.sleep(0.5)  # give the request time to reach the model
+                if c.post("/v1/chat/cancel", json={"request_id": rid}).json().get("cancelled"):
+                    cancelled_after = round(time.monotonic() - t0, 1)
+                    break
+            t.join(args.timeout)
+            assert cancelled_after is not None, "the request was never running (or finished before the cancel)"
+            r = box["r"]
+            assert r.status_code == 409 and r.json()["error"]["code"] == "cancelled", r.status_code
+            assert c.get(f"/v1/conversations/work/{ccid}").json()["messages"] == [], "something was saved"
+            r2 = c.post("/v1/chat", json={"mode": "work", "conversation_id": ccid, "model": model,
+                                          "message": "Say OK."})
+            assert r2.status_code == 200, r2.json()["error"]["code"]
+            c.delete(f"/v1/conversations/work/{ccid}")
+            return {"cancelled_after_s": cancelled_after, "next_chat_model_ms": r2.json()["timings"]["model_ms"]}
+
         check(f"{model}: chat en (cold)", chat_en)
         check(f"{model}: chat en (warm)", chat_warm)
         check(f"{model}: chat nl", chat_nl)
         check(f"{model}: mode isolation", isolation)
         check(f"{model}: tool round trip", tools)
         check(f"{model}: start fresh", reset)
+        check(f"{model}: chat bg", chat_bg)
+        check(f"{model}: cancel", cancel)
         report.setdefault("gpu_after", {})[model] = gpu_info()
 
     report["passed"] = sum(1 for x in report["checks"] if x["ok"])

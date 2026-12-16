@@ -61,6 +61,21 @@ RAM, and GPU name and VRAM use (from `nvidia-smi` if present). It contains no ch
 no token, so it is safe to attach to an issue. If `nvidia-smi` is not found, the report says
 VRAM was not measured.
 
+The smoke also runs with llama.cpp instead of Ollama (`$env:NOVA_CORE_RUNTIME = "llamacpp"`
+after `nova-core setup --engine llamacpp`). It checks English (cold and warm), Dutch,
+Bulgarian (Cyrillic answer), mode isolation, a tool round trip, Start fresh, and cancel.
+
+## Live CPU check in CI (Windows, no Ollama)
+
+`.github/workflows/live-windows.yml` runs on a clean `windows-latest` runner (CPU only, no
+Ollama) when the llama.cpp, setup, engine or smoke files change, or by hand (Actions > Live CPU
+check > Run workflow). It installs the pinned CPU llama.cpp and Qwen3-4B into a temporary data
+folder, blocks every non-loopback outbound connection of Python, nova-core and llama-server with
+Windows Firewall (and proves the block first), runs `scripts/smoke_live.py`, stops Core, and fails
+if a llama-server is left running. The report is uploaded as the `live-report-windows-cpu`
+artifact. This is **Live (CI runner)**: it does not replace the desktop QA on a real PC with
+the Nova app.
+
 ## Reporting results
 
 For each run, post: the commit SHA, the exact command, passed/failed/skipped counts, and the
