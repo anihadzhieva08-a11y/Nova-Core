@@ -8,7 +8,9 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -20,6 +22,7 @@ from nova_core.auth import TokenStore
 from nova_core.config import SUPPORTED_MODELS, Settings
 from nova_core.engine import ChatEngine, ChatInput, ModelBackend
 from nova_core.errors import NovaError
+from nova_core.llamacpp import LlamaCppClient, LlamaServerProcess
 from nova_core.ollama import OllamaClient
 from nova_core.storage import Store
 from nova_core.tools import ToolRegistry
@@ -90,6 +93,41 @@ def _check_id(cid: str) -> None:
         raise NovaError("invalid_conversation_id", 422, "conversation_id must match " + ID_PATTERN)
 
 
+def make_backend(settings: Settings, command: list[str] | None = None) -> ModelBackend:
+    """The model runtime from the settings: Ollama (default) or llama.cpp's llama-server.
+
+    For llama.cpp with a llama_server path (or a command, in tests), Core starts
+    and stops llama-server itself on the port of llama_url.
+    """
+    if settings.runtime == "llamacpp":
+        process = None
+        if command or settings.llama_server:
+            process = LlamaServerProcess(
+                command or [settings.llama_server],
+                settings.model_dir,
+                port=urlparse(settings.llama_url).port or 80,
+                num_ctx=settings.num_ctx,
+                startup_timeout_s=settings.llama_startup_timeout_s,
+                pid_file=Path(settings.data_dir) / "llama-server.pid",
+            )
+        return LlamaCppClient(
+            settings.llama_url,
+            process=process,
+            default_model=settings.default_model,
+            connect_timeout_s=settings.connect_timeout_s,
+            inference_timeout_s=settings.inference_timeout_s,
+            max_retries=settings.max_retries,
+        )
+    return OllamaClient(
+        settings.ollama_url,
+        connect_timeout_s=settings.connect_timeout_s,
+        inference_timeout_s=settings.inference_timeout_s,
+        max_retries=settings.max_retries,
+        keep_alive=settings.keep_alive,
+        num_ctx=settings.num_ctx,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     backend: ModelBackend | None = None,
@@ -98,20 +136,15 @@ def create_app(
     settings = settings or Settings.from_env()
     tokens = TokenStore(settings.token_path)
     store = Store(settings.db_path)
-    backend = backend or OllamaClient(
-        settings.ollama_url,
-        connect_timeout_s=settings.connect_timeout_s,
-        inference_timeout_s=settings.inference_timeout_s,
-        max_retries=settings.max_retries,
-        keep_alive=settings.keep_alive,
-        num_ctx=settings.num_ctx,
-    )
+    backend = backend or make_backend(settings)
     registry = tools or ToolRegistry()
     engine = ChatEngine(settings, store, backend, registry)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        log.info("nova-core %s started (api v%s)", __version__, API_VERSION)
+        log.info("nova-core %s started (api v%s, runtime %s)", __version__, API_VERSION, settings.runtime)
+        if hasattr(backend, "start_in_background"):
+            backend.start_in_background()  # llama.cpp: load the model while /v1/status already answers
         yield
         engine_tasks = list(engine._inflight.values())
         for info in engine_tasks:
@@ -209,7 +242,7 @@ def create_app(
             "api_version": API_VERSION,
             "state": state,
             "ready": state == "ready",
-            "runtime": {"name": "ollama", "reachable": probe.reachable, "version": probe.version,
+            "runtime": {"name": settings.runtime, "reachable": probe.reachable, "version": probe.version,
                         "problem": probe.problem},
             "default_model": settings.default_model,
             "models": models,

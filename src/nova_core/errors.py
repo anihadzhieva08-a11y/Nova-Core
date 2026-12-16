@@ -38,20 +38,20 @@ class NovaError(Exception):
         return body
 
 
-def runtime_unavailable() -> NovaError:
+def runtime_unavailable(message: str | None = None) -> NovaError:
     return NovaError(
         "runtime_unavailable",
         503,
-        "The local Ollama runtime is not reachable. Start Ollama and try again.",
+        message or "The local Ollama runtime is not reachable. Start Ollama and try again.",
         retryable=True,
     )
 
 
-def model_missing(model: str) -> NovaError:
+def model_missing(model: str, message: str | None = None) -> NovaError:
     return NovaError(
         "model_missing",
         503,
-        f"The model '{model}' is not installed in Ollama. Run: ollama pull {model}",
+        message or f"The model '{model}' is not installed in Ollama. Run: ollama pull {model}",
         retryable=False,
         details={"model": model},
     )

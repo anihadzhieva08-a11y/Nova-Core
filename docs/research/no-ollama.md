@@ -71,7 +71,7 @@ Qwen3 was pretrained on about 36 trillion tokens ([Qwen3 blog](https://qwenlm.gi
 
 ## Proposed next steps (one PR each)
 
-1. Core: `LlamaCppBackend` + a managed `llama-server` process + `NOVA_CORE_RUNTIME`, tested with a fake server (no default change).
+1. Core: `LlamaCppBackend` + a managed `llama-server` process + `NOVA_CORE_RUNTIME`, tested with a fake server (no default change). **Done in 0.1.2** (`src/nova_core/llamacpp.py`, `tests/test_llamacpp.py`).
 2. Core: `nova-core setup --engine llamacpp` with pinned URLs and SHA-256 checks, plus doctor/check.ps1 output for the engine.
 3. Windows run on Moonly's PC (section 5), then decide the default.
 4. Core as an exe, started by the Nova app.

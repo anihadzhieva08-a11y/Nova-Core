@@ -60,6 +60,7 @@ Readiness. `state` is `ready`, `runtime_unavailable` or `model_missing`.
   "state": "ready",
   "ready": true,
   "runtime": {"name": "ollama", "reachable": true, "version": "0.13.0"},
+  // with NOVA_CORE_RUNTIME=llamacpp: {"name": "llamacpp", "reachable": true, "version": "llama.cpp b1234-abc"}
   "default_model": "qwen3:4b",
   "models": {"qwen3:4b": {"installed": true, "loaded": false},
              "qwen3:1.7b": {"installed": true, "loaded": false}},
