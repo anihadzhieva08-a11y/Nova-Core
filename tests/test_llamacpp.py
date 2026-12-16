@@ -420,3 +420,58 @@ async def test_port_used_by_another_program_is_refused(llama, monkeypatch):
     finally:
         other.kill()
         other.wait()
+
+
+@pytest.mark.parametrize("kind", ["accept_then_close", "silent", "http_404"])
+async def test_non_llama_listener_on_the_port_is_refused(llama, monkeypatch, kind):
+    """ChatGPT's QA: a program that accepts TCP but does not speak HTTP (or answers 404) must also
+    block the start: no llama-server is spawned and no process is signalled."""
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", llama["port"]))
+    server.listen(8)
+    stop = threading.Event()
+
+    def serve():
+        server.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                continue
+            if kind == "accept_then_close":
+                conn.close()
+            elif kind == "http_404":
+                conn.recv(1024)
+                conn.sendall(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                conn.close()
+            else:  # silent: keeps the connection open and says nothing
+                threading.Timer(3, conn.close).start()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    pid_file = Path(llama["settings"].data_dir) / "llama-server.pid"
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text("424242")  # a stale PID nearby must not matter
+    spawned, signalled = [], []
+    backend = make_backend(llama["settings"], command=FAKE_COMMAND)
+    try:
+        real_exec = asyncio.create_subprocess_exec
+
+        async def record_exec(*args, **kwargs):
+            spawned.append(args)
+            return await real_exec(*args, **kwargs)
+
+        with monkeypatch.context() as m, pytest.raises(NovaError) as e:
+            m.setattr(asyncio, "create_subprocess_exec", record_exec)
+            m.setattr(os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+            await backend.chat("qwen3:4b", [{"role": "user", "content": "hi"}])
+        assert e.value.code == "runtime_error" and "already used" in e.value.message
+        assert spawned == [] and signalled == [] and backend.process.pid is None
+        assert not llama["log"].exists()  # the fake llama-server never started
+    finally:
+        await backend.aclose()
+        stop.set()
+        thread.join()
+        server.close()

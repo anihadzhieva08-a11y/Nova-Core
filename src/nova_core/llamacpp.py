@@ -242,11 +242,20 @@ class LlamaServerProcess:
             await self._start(model, path)
 
     async def _port_in_use(self) -> bool:
+        """True when anything listens on the port, HTTP or not (a plain TCP connect).
+        Only a clear "connection refused" counts as free; any other answer is treated as busy."""
         try:
-            await self._http.get("/health")
-            return True
-        except httpx.HTTPError:
+            _reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", self.port), timeout=2.0)
+        except ConnectionRefusedError:
             return False
+        except (OSError, asyncio.TimeoutError):
+            return True  # not sure: fail closed, never start next to an unknown program
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+        return True
 
     async def _start(self, model: str, path: Path) -> None:
         # A busy port is always refused. Core never stops or signals a process it did not start
