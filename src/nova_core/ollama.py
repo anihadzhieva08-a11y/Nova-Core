@@ -29,6 +29,9 @@ class RuntimeProbe:
     version: str | None = None
     installed: set[str] = field(default_factory=set)
     loaded: set[str] = field(default_factory=set)
+    # Why the runtime is not usable, when it answered but not like Ollama
+    # (for example JSON [] instead of an object). None when all is well.
+    problem: str | None = None
 
 
 @dataclass
@@ -42,6 +45,92 @@ class ModelReply:
 
 def _normalise_name(name: str) -> str:
     return name[:-7] if name.endswith(":latest") else name
+
+
+class _BadShape(ValueError):
+    """Ollama answered, but the JSON does not have the expected shape."""
+
+
+def _json_object(resp: httpx.Response) -> dict[str, Any]:
+    """The response body as a JSON object, or _BadShape (also for [] or plain text)."""
+    try:
+        data = resp.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise _BadShape("not JSON") from None
+    if not isinstance(data, dict):
+        raise _BadShape(f"expected a JSON object, got {type(data).__name__}")
+    return data
+
+
+def _model_names(data: dict[str, Any]) -> set[str]:
+    """Names from an /api/tags or /api/ps body: {"models": [{"name": "..."}, ...]}."""
+    models = data.get("models", [])
+    if models is None:
+        return set()
+    if not isinstance(models, list):
+        raise _BadShape("'models' is not a list")
+    names: set[str] = set()
+    for m in models:
+        if not isinstance(m, dict):
+            raise _BadShape("a model entry is not an object")
+        name = m.get("name", m.get("model"))
+        if not isinstance(name, str):
+            raise _BadShape("a model entry has no name")
+        names.add(_normalise_name(name))
+    return names
+
+
+def _parse_tool_calls(raw: Any) -> list[dict[str, Any]]:
+    """Ollama tool_calls -> [{"name", "arguments"}]. Arguments may be an object or JSON text;
+    anything else is passed on as-is so the engine rejects it as an invalid call."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _BadShape("'tool_calls' is not a list")
+    calls = []
+    for tc in raw:
+        if not isinstance(tc, dict):
+            raise _BadShape("a tool call is not an object")
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            raise _BadShape("a tool call has no 'function' object")
+        name = fn.get("name", "")
+        if not isinstance(name, str):
+            raise _BadShape("a tool call name is not text")
+        args = fn.get("arguments", {})
+        if args is None:
+            args = {}
+        calls.append({"name": name, "arguments": args})
+    return calls
+
+
+def _parse_chat(data: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """(content, tool_calls) from an /api/chat body, or _BadShape."""
+    msg = data.get("message")
+    if msg is None:
+        return "", []
+    if not isinstance(msg, dict):
+        raise _BadShape("'message' is not an object")
+    content = msg.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise _BadShape("'message.content' is not text")
+    return content, _parse_tool_calls(msg.get("tool_calls"))
+
+
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def unexpected_response(detail: str) -> NovaError:
+    return NovaError(
+        "runtime_error",
+        502,
+        "Ollama answered in an unexpected format. Check that 127.0.0.1:11434 is Ollama, and restart it.",
+        retryable=True,
+        details={"problem": detail},
+    )
 
 
 class OllamaClient:
@@ -79,16 +168,24 @@ class OllamaClient:
         except httpx.HTTPError:
             return RuntimeProbe(reachable=False)
         if v.status_code != 200 or tags.status_code != 200:
-            return RuntimeProbe(reachable=False)
-        installed = {_normalise_name(m.get("name", "")) for m in tags.json().get("models", [])}
+            return RuntimeProbe(reachable=False, problem=f"HTTP {v.status_code}/{tags.status_code}")
+        try:
+            version = _json_object(v).get("version")
+            if version is not None and not isinstance(version, str):
+                raise _BadShape("'version' is not text")
+            installed = _model_names(_json_object(tags))
+        except _BadShape as exc:
+            # Something answers on the Ollama port, but not like Ollama: not ready, no crash.
+            log.warning("ollama probe: unexpected response (%s)", exc)
+            return RuntimeProbe(reachable=False, problem=f"unexpected response: {exc}")
         loaded: set[str] = set()
         try:
             ps = await self._client.get("/api/ps", timeout=t)
             if ps.status_code == 200:
-                loaded = {_normalise_name(m.get("name", "")) for m in ps.json().get("models", [])}
-        except httpx.HTTPError:
-            pass
-        return RuntimeProbe(reachable=True, version=v.json().get("version"), installed=installed, loaded=loaded)
+                loaded = _model_names(_json_object(ps))
+        except (httpx.HTTPError, _BadShape):
+            pass  # "loaded" is only informative
+        return RuntimeProbe(reachable=True, version=version, installed=installed, loaded=loaded)
 
     async def chat(
         self,
@@ -130,27 +227,25 @@ class OllamaClient:
         if resp.status_code >= 400:
             raise _map_http_error(resp, model)
         try:
-            data = resp.json()
-        except json.JSONDecodeError:
-            raise NovaError("runtime_error", 502, "Ollama returned an unreadable response.", retryable=True) from None
-        msg = data.get("message") or {}
-        calls = []
-        for tc in msg.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            calls.append({"name": fn.get("name", ""), "arguments": fn.get("arguments", {})})
+            data = _json_object(resp)
+            content, calls = _parse_chat(data)
+        except _BadShape as exc:
+            log.warning("ollama chat: unexpected response (%s)", exc)
+            raise unexpected_response(str(exc)) from None
         return ModelReply(
-            content=msg.get("content") or "",
+            content=content,
             tool_calls=calls,
             duration_ms=duration_ms,
-            eval_count=data.get("eval_count"),
-            prompt_eval_count=data.get("prompt_eval_count"),
+            eval_count=_int_or_none(data.get("eval_count")),
+            prompt_eval_count=_int_or_none(data.get("prompt_eval_count")),
         )
 
 
 def _map_http_error(resp: httpx.Response, model: str) -> NovaError:
     try:
-        text = str(resp.json().get("error", ""))
-    except (json.JSONDecodeError, AttributeError):
+        body = resp.json()
+        text = str(body.get("error", "")) if isinstance(body, dict) else resp.text
+    except (json.JSONDecodeError, UnicodeDecodeError):
         text = resp.text
     text = text[:200]
     lowered = text.lower()

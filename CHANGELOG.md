@@ -3,6 +3,22 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.1] - unreleased
+
+### Fixed
+- Ollama answering valid JSON of the wrong shape (for example `[]`) no longer gives an unhandled
+  HTTP 500: `/v1/status` reports not ready with `runtime.problem`, `/v1/chat` returns a structured
+  `502 runtime_error`, nothing is saved, and both recover when Ollama answers normally.
+- Any other unexpected failure returns `500 internal_error` in the documented error shape.
+
+### Added
+- `contract/desktop-tools.json`: the desktop tool adapter contract (open_application -> open_app,
+  create_reminder -> add_reminder with time zone conversion, get_current_time answered by the app),
+  tested on both sides.
+- `nova-core doctor [--chat]` and `scripts/check.ps1`: one plain check of Python, token, Ollama,
+  models, the service and (with `--chat`) a real chat and tool round trip, with a fix for each problem.
+- `open_application` tells the model which apps Nova can open.
+
 ## [0.1.0] - unreleased
 
 First standalone version of the Core backend.

@@ -1,0 +1,47 @@
+{
+  "contract": "nova-core desktop tool adapter",
+  "version": 1,
+  "about": "How the Nova desktop app turns each Core tool call into one of its own tools. Core only validates and returns calls; the app runs them (or not) and reports the real outcome. Both repos test against this file. Times: 'local' is the desktop's own clock; cases are written for timezone Europe/Amsterdam (UTC+1 in December).",
+  "timezone": "Europe/Amsterdam",
+  "now": "2026-12-16T13:00:00+01:00",
+  "cases": [
+    {"id": "open-word", "core": {"name": "open_application", "arguments": {"name": "Word"}},
+     "desktop": {"tool": "open_app", "input": {"app": "word"}}},
+    {"id": "open-ms-word", "core": {"name": "open_application", "arguments": {"name": "Microsoft Word"}},
+     "desktop": {"tool": "open_app", "input": {"app": "word"}}},
+    {"id": "open-excel", "core": {"name": "open_application", "arguments": {"name": "excel"}},
+     "desktop": {"tool": "open_app", "input": {"app": "excel"}}},
+    {"id": "open-powerpoint", "core": {"name": "open_application", "arguments": {"name": "Power Point"}},
+     "desktop": {"tool": "open_app", "input": {"app": "powerpoint"}}},
+    {"id": "open-outlook", "core": {"name": "open_application", "arguments": {"name": "Outlook"}},
+     "desktop": {"tool": "open_app", "input": {"app": "outlook"}}},
+    {"id": "open-teams", "core": {"name": "open_application", "arguments": {"name": "Microsoft Teams"}},
+     "desktop": {"tool": "open_app", "input": {"app": "teams"}}},
+    {"id": "open-onedrive", "core": {"name": "open_application", "arguments": {"name": "OneDrive"}},
+     "desktop": {"tool": "open_app", "input": {"app": "onedrive"}}},
+    {"id": "open-unsupported", "core": {"name": "open_application", "arguments": {"name": "Notepad"}},
+     "desktop": null, "result": {"ok": false, "error_contains": "can only open"}},
+    {"id": "reminder-local", "core": {"name": "create_reminder", "arguments": {"text": "Call Sam", "due": "2026-12-17T09:00:00"}},
+     "desktop": {"tool": "add_reminder", "input": {"text": "Call Sam", "when": "2026-12-17T09:00"}}},
+    {"id": "reminder-utc", "core": {"name": "create_reminder", "arguments": {"text": "Bus", "due": "2026-12-17T07:30:00Z"}},
+     "desktop": {"tool": "add_reminder", "input": {"text": "Bus", "when": "2026-12-17T08:30"}}},
+    {"id": "reminder-offset", "core": {"name": "create_reminder", "arguments": {"text": "Call", "due": "2026-12-17T09:00:00+05:30"}},
+     "desktop": {"tool": "add_reminder", "input": {"text": "Call", "when": "2026-12-17T04:30"}}},
+    {"id": "reminder-date-only", "core": {"name": "create_reminder", "arguments": {"text": "Library books", "due": "2026-12-18"}},
+     "desktop": {"tool": "add_reminder", "input": {"text": "Library books", "when": "2026-12-18T09:00"}}},
+    {"id": "time-local", "core": {"name": "get_current_time", "arguments": {}},
+     "desktop": null, "result": {"ok": true, "output_keys": ["local_time", "timezone", "weekday"], "output": {"local_time": "2026-12-16T13:00", "timezone": "Europe/Amsterdam", "weekday": "Wednesday"}}},
+    {"id": "time-zone", "core": {"name": "get_current_time", "arguments": {"timezone": "America/New_York"}},
+     "desktop": null, "result": {"ok": true, "output": {"local_time": "2026-12-16T07:00", "timezone": "America/New_York", "weekday": "Wednesday"}}},
+    {"id": "time-bad-zone", "core": {"name": "get_current_time", "arguments": {"timezone": "Mars/Base"}},
+     "desktop": null, "result": {"ok": false, "error_contains": "unknown time zone"}}
+  ],
+  "outcomes": {
+    "about": "How the app reports what really happened. A desktop tool result text that starts with 'Error' means ok=false with that text as error; anything else means ok=true with output {\"result\": text}. A skipped call (Stop pressed) is ok=false, error 'not executed: stopped by the user'.",
+    "examples": [
+      {"desktop_result": "I opened Word.", "core_result": {"ok": true, "output": {"result": "I opened Word."}}},
+      {"desktop_result": "Error: Excel isn't installed on this PC.", "core_result": {"ok": false, "error": "Error: Excel isn't installed on this PC."}},
+      {"desktop_result": "Reminder set for tomorrow 09:00: Call Sam", "core_result": {"ok": true, "output": {"result": "Reminder set for tomorrow 09:00: Call Sam"}}}
+    ]
+  }
+}

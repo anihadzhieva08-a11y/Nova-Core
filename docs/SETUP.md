@@ -63,8 +63,21 @@ curl.exe http://127.0.0.1:8765/v1/health
 | state | Meaning | Fix |
 | --- | --- | --- |
 | `ready` | Ollama reachable, default model installed | |
-| `runtime_unavailable` | Ollama is not running | Start Ollama from the Start menu |
+| `runtime_unavailable` | Ollama is not running, or something else answers on its port (`runtime.problem` says what) | Start Ollama from the Start menu; close the other program |
 | `model_missing` | Default model not pulled | `ollama pull qwen3:4b` |
+
+### One check for everything: `nova-core doctor`
+
+With Nova-Core running in another window:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1     # = nova-core doctor --chat
+```
+
+It prints `[ OK ]`, `[FAIL]` (with a "Fix:" line) or `[SKIP]` for: Python version, the token
+file, Ollama, each model, Nova-Core itself and its API version, and with `--chat` one real
+test chat and one tool round trip (with timings). The test chat is deleted afterwards.
+It never prints the token or any chat text. Exit code 0 means everything passed.
 
 `models.<name>.loaded` tells whether the model is already in memory. The first chat after a
 cold start can take noticeably longer while Ollama loads it.

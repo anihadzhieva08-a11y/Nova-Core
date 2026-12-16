@@ -1,4 +1,4 @@
-"""Command line: serve, stop, status, token."""
+"""Command line: serve, stop, status, token, doctor."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import httpx
 
 from nova_core import __version__
 from nova_core.auth import load_or_create_token, rotate_token
-from nova_core.config import HOST, PORT, ConfigError, Settings
+from nova_core.config import HOST, PORT, SUPPORTED_MODELS, ConfigError, Settings
 
 BASE = f"http://{HOST}:{PORT}"
 
@@ -70,6 +70,142 @@ def cmd_token(settings: Settings, action: str) -> int:
     return 0
 
 
+# -- doctor: a plain check of everything Nova-Core needs, with what to do about each problem ----
+class _Report:
+    def __init__(self) -> None:
+        self.failed = 0
+
+    def ok(self, what: str, detail: str = "") -> None:
+        print(f"[ OK ] {what}" + (f": {detail}" if detail else ""))
+
+    def fail(self, what: str, fix: str) -> None:
+        self.failed += 1
+        print(f"[FAIL] {what}\n       Fix: {fix}")
+
+    def skip(self, what: str, why: str) -> None:
+        print(f"[SKIP] {what}: {why}")
+
+
+def _check_ollama(settings: Settings, rep: _Report) -> bool:
+    """Ollama itself (not through Core). True when the default model is installed."""
+    import asyncio
+
+    from nova_core.ollama import OllamaClient
+
+    async def probe():
+        client = OllamaClient(settings.ollama_url, connect_timeout_s=3.0)
+        try:
+            return await client.probe()
+        finally:
+            await client.aclose()
+
+    p = asyncio.run(probe())
+    if not p.reachable:
+        if p.problem:
+            rep.fail(f"Ollama at {settings.ollama_url}", f"something answers there, but not like Ollama ({p.problem}). "
+                     "Close that program, then start Ollama from the Start menu.")
+        else:
+            rep.fail(f"Ollama at {settings.ollama_url}", "Ollama is not running. Start Ollama from the Start menu "
+                     "(or run 'ollama serve'), wait a few seconds, and run this check again.")
+        return False
+    rep.ok("Ollama is running", f"version {p.version or 'unknown'}")
+    ready = True
+    for model in SUPPORTED_MODELS:
+        if model in p.installed:
+            rep.ok(f"model {model} installed", "loaded in memory" if model in p.loaded else "not loaded yet")
+        elif model == settings.default_model:
+            rep.fail(f"model {model} (the default) is missing", f"run: ollama pull {model}")
+            ready = False
+        else:
+            rep.skip(f"model {model}", f"optional, not installed (ollama pull {model})")
+    return ready
+
+
+def cmd_doctor(settings: Settings, chat: bool) -> int:
+    import platform
+    import time
+    import uuid
+
+    import logging
+
+    logging.getLogger("nova_core").setLevel(logging.ERROR)  # the report below says it in plain words
+    rep = _Report()
+    print(f"Nova-Core doctor {__version__} on {platform.system()} {platform.release()}, Python {platform.python_version()}")
+    if sys.version_info >= (3, 11):
+        rep.ok("Python 3.11 or newer")
+    else:
+        rep.fail("Python is too old", "install Python 3.11 or newer and run scripts\\install.ps1 again")
+    try:
+        load_or_create_token(settings.token_path)
+        rep.ok("token file", str(settings.token_path))
+    except OSError as exc:
+        rep.fail("token file", f"Nova-Core can't write {settings.token_path} ({type(exc).__name__}). Check the folder's permissions.")
+        return 1
+    model_ready = _check_ollama(settings, rep)
+
+    try:
+        with httpx.Client(base_url=BASE, trust_env=False, timeout=3) as c:
+            health = c.get("/v1/health")
+        running = health.status_code == 200 and health.json() == {"status": "ok"}
+    except (httpx.HTTPError, ValueError):
+        running = False
+    if not running:
+        rep.fail(f"Nova-Core on {BASE}", "it is not running. Start it with scripts\\start.ps1 (or 'nova-core serve') "
+                 "in another window and run this check again. If it says the port is in use, another program has port 8765.")
+        print(f"\n{rep.failed} problem(s) found.")
+        return 1
+    with _client(settings) as c:
+        status = c.get("/v1/status")
+        if status.status_code == 401:
+            rep.fail("Nova-Core token", "the running Nova-Core uses another data folder. Stop it and start it again as this user.")
+            return 1
+        st = status.json()
+        if st.get("api_version") != "1":
+            rep.fail("API version", f"Nova-Core speaks API v{st.get('api_version')}, Nova needs v1. Update both.")
+        else:
+            rep.ok("Nova-Core is running", f"version {st.get('core_version')}, API v1, state {st.get('state')}")
+        if not st.get("ready"):
+            rep.fail("Nova-Core is not ready", f"state '{st.get('state')}'. Fix the Ollama problems above first.")
+
+        if not chat:
+            rep.skip("live chat and tool test", "add --chat to also ask the real model (takes up to 2 minutes the first time)")
+        elif not (model_ready and st.get("ready")):
+            rep.skip("live chat and tool test", "Nova-Core is not ready")
+        else:
+            cid = "doctor-" + uuid.uuid4().hex[:8]
+            body = {"mode": "work", "conversation_id": cid}
+            try:
+                t0 = time.monotonic()
+                r = c.post("/v1/chat", json={**body, "message": "Reply with one short friendly sentence."}, timeout=200)
+                ms = (time.monotonic() - t0) * 1000
+                if r.status_code == 200 and (r.json().get("message") or {}).get("content"):
+                    rep.ok("live chat", f"{r.json()['model']} answered in {ms / 1000:.1f} s")
+                else:
+                    err = r.json().get("error", {}) if r.headers.get("content-type", "").startswith("application/json") else {}
+                    rep.fail("live chat", f"{err.get('code', r.status_code)}: {err.get('message', 'no answer')}")
+                t0 = time.monotonic()
+                r = c.post("/v1/chat", json={**body, "message": "What time is it? Use the get_current_time tool."}, timeout=200)
+                data = r.json()
+                if r.status_code == 200 and data.get("status") == "tool_calls_required":
+                    names = [tc["name"] for tc in data["tool_calls"]]
+                    results = [{"tool_call_id": tc["id"], "name": tc["name"], "ok": True,
+                                "output": {"local_time": time.strftime("%Y-%m-%dT%H:%M")}} for tc in data["tool_calls"]]
+                    r2 = c.post("/v1/chat", json={**body, "tool_results": results}, timeout=200)
+                    ms = (time.monotonic() - t0) * 1000
+                    if r2.status_code == 200 and r2.json().get("status") == "completed":
+                        rep.ok("live tool round trip", f"asked for {', '.join(names)}, finished in {ms / 1000:.1f} s")
+                    else:
+                        rep.fail("live tool round trip", f"HTTP {r2.status_code} after the tool result")
+                elif r.status_code == 200:
+                    rep.skip("live tool round trip", "the model answered without using the tool (that can happen; try again)")
+                else:
+                    rep.fail("live tool round trip", f"HTTP {r.status_code}")
+            finally:
+                c.post(f"/v1/conversations/work/{cid}/reset")  # leave no test chat behind
+    print("\nAll checks passed." if rep.failed == 0 else f"\n{rep.failed} problem(s) found.")
+    return 0 if rep.failed == 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nova-core", description="Nova-Core local backend")
     parser.add_argument("--version", action="version", version=__version__)
@@ -77,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("serve", help="run the service on 127.0.0.1:8765")
     sub.add_parser("stop", help="ask a running service to shut down")
     sub.add_parser("status", help="print readiness (exit 0 ready, 1 not running, 2 not ready)")
+    doc = sub.add_parser("doctor", help="check Python, Ollama, the models and the service, and say how to fix problems")
+    doc.add_argument("--chat", action="store_true", help="also send a real test chat and a tool round trip")
     tok = sub.add_parser("token", help="manage the per-user API token")
     tok.add_argument("action", choices=["path", "show", "rotate"])
     args = parser.parse_args(argv)
@@ -91,4 +229,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_stop(settings)
     if args.cmd == "status":
         return cmd_status(settings)
+    if args.cmd == "doctor":
+        return cmd_doctor(settings, args.chat)
     return cmd_token(settings, args.action)
