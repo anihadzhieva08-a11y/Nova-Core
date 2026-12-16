@@ -1,0 +1,25 @@
+name: Verify pinned downloads
+
+# Downloads every file that `nova-core setup --engine llamacpp` would download, from
+# its official source, and checks its size and SHA-256 against src/nova_core/pins.py.
+on:
+  pull_request:
+    paths: ["src/nova_core/pins.py", "scripts/verify_pins.py", ".github/workflows/verify-pins.yml"]
+  push:
+    branches: [main]
+    paths: ["src/nova_core/pins.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download and check every pinned file
+        run: python scripts/verify_pins.py
