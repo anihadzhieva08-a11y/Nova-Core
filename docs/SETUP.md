@@ -99,8 +99,30 @@ cold start can take noticeably longer while Ollama loads it.
 | `NOVA_CORE_ALLOWED_ORIGINS` | empty | Comma list, e.g. `tauri://localhost`. Requests with any other Origin are refused |
 | `NOVA_CORE_INFERENCE_TIMEOUT` | `120` | Seconds per model call |
 | `NOVA_CORE_NUM_CTX` | `4096` | Context tokens; raising it costs VRAM |
+| `NOVA_CORE_RUNTIME` | `ollama` | `llamacpp` runs the model with llama.cpp's `llama-server` instead (opt-in, see below) |
+| `NOVA_CORE_LLAMA_SERVER` | empty | Full path of `llama-server.exe`. Set: Core starts and stops it. Empty: Core uses one already running |
+| `NOVA_CORE_LLAMA_URL` | `http://127.0.0.1:8766` | Where llama-server listens. Must be loopback |
+| `NOVA_CORE_MODELS_DIR` | `%LOCALAPPDATA%\NovaCore\models` | Holds `Qwen3-4B-Q4_K_M.gguf` (and optional `Qwen3-1.7B-Q8_0.gguf`) |
+| `NOVA_CORE_LLAMA_STARTUP_TIMEOUT` | `180` | Seconds to wait for llama-server to load the model |
 
 The bind address `127.0.0.1:8765` is fixed in code.
+
+### llama.cpp runtime (opt-in, not yet tested on Windows)
+
+With `NOVA_CORE_RUNTIME=llamacpp` Nova-Core needs no Ollama. When Core starts it
+starts `llama-server` with the default model on `127.0.0.1:8766`, with
+`--offline` (no downloads), `--no-webui` and a new random API key each time
+(passed in the environment, never on the command line). `/v1/status` says
+`runtime.name: "llamacpp"` and `problem: "loading the model"` until it is ready.
+A crashed llama-server is started again on the next chat; asking for the other
+model restarts it with that file; `nova-core stop` stops it too. If Core itself
+was killed, the next start stops the llama-server it left behind (from
+`llama-server.pid` in the data folder). A port used by another program is
+refused, never shared.
+
+There is no `setup` command yet: download llama.cpp and the GGUF yourself (see
+[research/no-ollama.md](research/no-ollama.md) for the files and the SHA-256).
+`nova-core doctor` checks the program and the model files.
 
 ## Version compatibility
 

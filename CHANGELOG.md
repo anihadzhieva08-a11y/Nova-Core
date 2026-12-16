@@ -3,6 +3,23 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.2] - unreleased
+
+### Added
+- Opt-in llama.cpp runtime (`NOVA_CORE_RUNTIME=llamacpp`): Nova-Core runs the model with
+  `llama-server` instead of Ollama. Ollama stays the default until the Windows check is done.
+  - Core starts `llama-server` itself (`NOVA_CORE_LLAMA_SERVER`) on `127.0.0.1:8766` with
+    `--offline`, `--no-webui`, `--jinja` and a new random API key per start (in the environment,
+    not on the command line), restarts it after a crash or for the other model, stops it with Core,
+    and stops one that a killed Core left behind. A port used by another program is refused.
+  - Same API and errors as with Ollama: `model_missing` names the missing GGUF file, a broken model
+    file gives `runtime_error` with the exit code, plus `runtime_unavailable` while loading,
+    `inference_timeout` and `insufficient_memory`. Qwen3 runs without thinking (`enable_thinking: false`).
+  - `/v1/status` shows `runtime.name` (`ollama` or `llamacpp`); `nova-core doctor` checks
+    `llama-server` and the model files for this runtime.
+  - Tested with `tests/fake_llama_server.py` (a fake llama-server process), not yet with real
+    llama.cpp and Qwen on Windows.
+
 ## [0.1.1] - unreleased
 
 ### Fixed

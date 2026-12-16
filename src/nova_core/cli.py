@@ -121,6 +121,37 @@ def _check_ollama(settings: Settings, rep: _Report) -> bool:
     return ready
 
 
+def _check_llamacpp(settings: Settings, rep: _Report) -> bool:
+    """The llama.cpp runtime: llama-server and the model files. True when the default model can start.
+    Doctor does not start llama-server itself: Nova-Core does that when it starts."""
+    from pathlib import Path
+
+    from nova_core.config import MODEL_FILES
+
+    rep.ok("runtime llama.cpp", f"NOVA_CORE_RUNTIME=llamacpp, llama-server on {settings.llama_url}")
+    ready = True
+    if settings.llama_server:
+        if Path(settings.llama_server).is_file():
+            rep.ok("llama-server program", settings.llama_server)
+        else:
+            rep.fail("llama-server program is missing", f"{settings.llama_server} does not exist. "
+                     "Set NOVA_CORE_LLAMA_SERVER to the full path of llama-server.exe.")
+            ready = False
+    else:
+        rep.skip("llama-server program", f"NOVA_CORE_LLAMA_SERVER is not set, so Nova-Core uses a llama-server "
+                 f"that is already running on {settings.llama_url}")
+    for model in SUPPORTED_MODELS:
+        path = settings.model_dir / MODEL_FILES[model]
+        if path.is_file():
+            rep.ok(f"model {model} file", f"{path} ({path.stat().st_size / 1e9:.2f} GB)")
+        elif model == settings.default_model and settings.llama_server:
+            rep.fail(f"model {model} (the default) is missing", f"put {MODEL_FILES[model]} in {settings.model_dir}")
+            ready = False
+        else:
+            rep.skip(f"model {model}", f"optional, no file {MODEL_FILES[model]} in {settings.model_dir}")
+    return ready
+
+
 def cmd_doctor(settings: Settings, chat: bool) -> int:
     import platform
     import time
@@ -141,7 +172,7 @@ def cmd_doctor(settings: Settings, chat: bool) -> int:
     except OSError as exc:
         rep.fail("token file", f"Nova-Core can't write {settings.token_path} ({type(exc).__name__}). Check the folder's permissions.")
         return 1
-    model_ready = _check_ollama(settings, rep)
+    model_ready = _check_llamacpp(settings, rep) if settings.runtime == "llamacpp" else _check_ollama(settings, rep)
 
     try:
         with httpx.Client(base_url=BASE, trust_env=False, timeout=3) as c:
@@ -165,7 +196,7 @@ def cmd_doctor(settings: Settings, chat: bool) -> int:
         else:
             rep.ok("Nova-Core is running", f"version {st.get('core_version')}, API v1, state {st.get('state')}")
         if not st.get("ready"):
-            rep.fail("Nova-Core is not ready", f"state '{st.get('state')}'. Fix the Ollama problems above first.")
+            rep.fail("Nova-Core is not ready", f"state '{st.get('state')}'. Fix the {'llama.cpp' if settings.runtime == 'llamacpp' else 'Ollama'} problems above first.")
 
         if not chat:
             rep.skip("live chat and tool test", "add --chat to also ask the real model (takes up to 2 minutes the first time)")

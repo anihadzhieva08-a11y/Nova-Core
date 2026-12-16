@@ -1,8 +1,9 @@
 """Settings for Nova-Core.
 
 The bind address is fixed: Nova-Core only ever listens on 127.0.0.1:8765.
-The Ollama URL must also be a loopback address, so there is no way to point
-Core at a remote or cloud model by configuration.
+The model runtime is Ollama (the default) or llama.cpp's llama-server
+(NOVA_CORE_RUNTIME=llamacpp). Its URL must also be a loopback address, so
+there is no way to point Core at a remote or cloud model by configuration.
 """
 
 from __future__ import annotations
@@ -17,6 +18,13 @@ PORT = 8765
 SUPPORTED_MODELS: tuple[str, ...] = ("qwen3:4b", "qwen3:1.7b")
 DEFAULT_MODEL = "qwen3:4b"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+RUNTIMES: tuple[str, ...] = ("ollama", "llamacpp")
+# llama.cpp runtime: the GGUF file for each supported model, in Settings.models_dir
+MODEL_FILES: dict[str, str] = {
+    "qwen3:4b": "Qwen3-4B-Q4_K_M.gguf",
+    "qwen3:1.7b": "Qwen3-1.7B-Q8_0.gguf",
+}
+LLAMA_PORT = 8766
 
 
 class ConfigError(ValueError):
@@ -34,13 +42,13 @@ def default_data_dir() -> Path:
     return Path(base) / "nova-core"
 
 
-def validate_ollama_url(url: str) -> None:
+def validate_ollama_url(url: str, what: str = "Ollama") -> None:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ConfigError(f"Invalid Ollama URL: {url!r}")
+        raise ConfigError(f"Invalid {what} URL: {url!r}")
     if parsed.hostname not in LOOPBACK_HOSTS:
         raise ConfigError(
-            "The Ollama URL must point to this computer (127.0.0.1, localhost or ::1). "
+            f"The {what} URL must point to this computer (127.0.0.1, localhost or ::1). "
             "Nova-Core never sends chats to a remote or cloud model."
         )
 
@@ -66,9 +74,22 @@ class Settings:
     max_memories: int = 20
     num_ctx: int = 4096
     keep_alive: str = "10m"
+    # Which local runtime runs the model: "ollama" (default) or "llamacpp".
+    runtime: str = "ollama"
+    # llama.cpp: where llama-server listens (loopback only). With llama_server set,
+    # Core starts and stops llama-server itself; empty: one is already running there.
+    llama_url: str = f"http://127.0.0.1:{LLAMA_PORT}"
+    llama_server: str = ""
+    models_dir: Path | None = None  # default: <data_dir>/models
+    llama_startup_timeout_s: float = 180.0
 
     def __post_init__(self) -> None:
         validate_ollama_url(self.ollama_url)
+        validate_ollama_url(self.llama_url, "llama-server")
+        if self.runtime not in RUNTIMES:
+            raise ConfigError(f"Unknown runtime {self.runtime!r}; choose one of {', '.join(RUNTIMES)}")
+        if self.llama_startup_timeout_s <= 0:
+            raise ConfigError("llama_startup_timeout_s must be more than 0")
         if self.default_model not in SUPPORTED_MODELS:
             raise ConfigError(
                 f"Unsupported model {self.default_model!r}; choose one of {', '.join(SUPPORTED_MODELS)}"
@@ -89,6 +110,10 @@ class Settings:
         return Path(self.data_dir) / "token"
 
     @property
+    def model_dir(self) -> Path:
+        return Path(self.models_dir) if self.models_dir else Path(self.data_dir) / "models"
+
+    @property
     def log_dir(self) -> Path:
         return Path(self.data_dir) / "logs"
 
@@ -106,4 +131,14 @@ class Settings:
             kwargs["inference_timeout_s"] = float(v)
         if v := env.get("NOVA_CORE_NUM_CTX"):
             kwargs["num_ctx"] = int(v)
+        if v := env.get("NOVA_CORE_RUNTIME"):
+            kwargs["runtime"] = v.strip().lower()
+        if v := env.get("NOVA_CORE_LLAMA_URL"):
+            kwargs["llama_url"] = v
+        if v := env.get("NOVA_CORE_LLAMA_SERVER"):
+            kwargs["llama_server"] = v
+        if v := env.get("NOVA_CORE_MODELS_DIR"):
+            kwargs["models_dir"] = Path(v)
+        if v := env.get("NOVA_CORE_LLAMA_STARTUP_TIMEOUT"):
+            kwargs["llama_startup_timeout_s"] = float(v)
         return cls(**kwargs)
