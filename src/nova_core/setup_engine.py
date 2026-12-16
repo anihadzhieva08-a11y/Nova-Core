@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -63,46 +64,70 @@ def _matches(path: Path, pin: dict) -> bool:
     return path.is_file() and path.stat().st_size == pin["size"] and file_sha256(path) == pin["sha256"]
 
 
+# Waits (seconds) before trying an interrupted download again: 3 tries in all. A real setup
+# on a GitHub Windows runner once got a 60 s ReadTimeout from github.com right after the model
+# download; a home connection can drop just as well. Every try starts again from the beginning.
+RETRY_WAITS = (3.0, 10.0)
+
+
+def _download_once(client: httpx.Client, url: str, part: Path, name: str, size: int,
+                   say: Callable[[str], None]) -> tuple[int, str]:
+    """One try: follow the allowed redirects and write the data to part.
+    Gives (number of bytes, SHA-256). httpx errors go to the caller."""
+    digest, got = hashlib.sha256(), 0
+    for _ in range(6):  # follow at most 5 redirects, each to an allowed https host
+        _check_url(url)
+        with client.stream("GET", url) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
+                url = urljoin(url, resp.headers["location"])
+                say(f"  {name}: download continues at {urlparse(url).hostname}")
+                continue
+            if resp.status_code != 200:
+                raise SetupError(f"The download of {name} failed (HTTP {resp.status_code}). Try again later.")
+            with open(part, "wb") as out:
+                shown = 0
+                for chunk in resp.iter_bytes(CHUNK):
+                    got += len(chunk)
+                    if got > size:
+                        raise SetupError(f"{name} is bigger than the pinned file. Not used.")
+                    digest.update(chunk)
+                    out.write(chunk)
+                    if got - shown >= size // 10 or got == size:
+                        shown = got
+                        say(f"  {name}: {got * 100 // size}%")
+            return got, digest.hexdigest()
+    raise SetupError(f"Too many redirects for {name}.")
+
+
 def download_verified(client: httpx.Client, url: str, target: Path, size: int, sha256: str,
                       say: Callable[[str], None] = print) -> None:
     """Download url to target, but only if the result has exactly this size and SHA-256.
     Until then the data is in target + '.part'; on any problem that file is removed and
-    target is left as it was."""
+    target is left as it was. A dropped or stalled connection is tried again (3 tries)."""
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
-    digest, got = hashlib.sha256(), 0
-    try:
-        for _ in range(6):  # follow at most 5 redirects, each to an allowed https host
-            _check_url(url)
-            with client.stream("GET", url) as resp:
-                if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
-                    url = urljoin(url, resp.headers["location"])
-                    say(f"  {target.name}: download continues at {urlparse(url).hostname}")
-                    continue
-                if resp.status_code != 200:
-                    raise SetupError(f"The download of {target.name} failed (HTTP {resp.status_code}). Try again later.")
-                with open(part, "wb") as out:
-                    shown = 0
-                    for chunk in resp.iter_bytes(CHUNK):
-                        got += len(chunk)
-                        if got > size:
-                            raise SetupError(f"{target.name} is bigger than the pinned file. Not used.")
-                        digest.update(chunk)
-                        out.write(chunk)
-                        if got - shown >= size // 10 or got == size:
-                            shown = got
-                            say(f"  {target.name}: {got * 100 // size}%")
-                break
-        else:
-            raise SetupError(f"Too many redirects for {target.name}.")
-    except httpx.HTTPError as exc:
-        part.unlink(missing_ok=True)
-        raise SetupError(f"The download of {target.name} was interrupted ({type(exc).__name__}). "
-                         "Nothing was changed; run the setup again.") from None
-    except BaseException:
-        part.unlink(missing_ok=True)
-        raise
-    if got != size or digest.hexdigest() != sha256:
+    tries = len(RETRY_WAITS) + 1
+    for attempt in range(1, tries + 1):
+        try:
+            got, digest = _download_once(client, url, part, target.name, size, say)
+            break
+        except httpx.TransportError as exc:  # timeout, connection reset, ...: try again
+            part.unlink(missing_ok=True)
+            if attempt == tries:
+                raise SetupError(f"The download of {target.name} was interrupted {tries} times "
+                                 f"({type(exc).__name__}). Nothing was changed; run the setup again.") from None
+            wait = RETRY_WAITS[attempt - 1]
+            say(f"  {target.name}: the connection was interrupted ({type(exc).__name__}); "
+                f"trying again in {wait:g} s ({attempt + 1} of {tries}).")
+            time.sleep(wait)
+        except httpx.HTTPError as exc:  # any other httpx problem: no new try
+            part.unlink(missing_ok=True)
+            raise SetupError(f"The download of {target.name} was interrupted ({type(exc).__name__}). "
+                             "Nothing was changed; run the setup again.") from None
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+    if got != size or digest != sha256:
         part.unlink(missing_ok=True)
         what = "incomplete" if got != size else "not the pinned file (SHA-256 differs)"
         raise SetupError(f"{target.name} is {what}. It was deleted and nothing was changed; run the setup again.")

@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from nova_core import cli, pins
+from nova_core import cli, pins, setup_engine
 from nova_core.app import make_backend
 from nova_core.config import Settings
 from nova_core.setup_engine import SetupError, installed_llama_server, setup_llamacpp
@@ -54,7 +54,8 @@ class Broken(httpx.SyncByteStream):
 def pinned(monkeypatch):
     """Pins for small fake files, and a fake internet that serves them (changeable per test)."""
     web = {ENGINE_URL: GOOD_ZIP, MODEL_URL: GOOD_MODEL}
-    state = {"broken": set(), "requests": [], "redirect": {}}
+    state = {"broken": set(), "broken_once": set(), "requests": [], "redirect": {}}
+    monkeypatch.setattr(setup_engine, "RETRY_WAITS", (0, 0))  # no real waiting in the tests
     monkeypatch.setattr(pins, "LLAMA_CPP_TAG", "bTEST")
     monkeypatch.setattr(pins, "ENGINES", {"cpu": {"url": ENGINE_URL, "size": len(GOOD_ZIP), "sha256": sha(GOOD_ZIP)},
                                           "vulkan": {"url": ENGINE_URL, "size": 0, "sha256": "TBD"}})
@@ -69,6 +70,9 @@ def pinned(monkeypatch):
             return httpx.Response(302, headers={"location": state["redirect"][url]})
         if url not in web:
             return httpx.Response(404)
+        if url in state["broken_once"]:
+            state["broken_once"].discard(url)
+            raise httpx.ReadTimeout("no data for 60 s", request=request)
         if url in state["broken"]:
             return httpx.Response(200, stream=Broken(web[url]))
         return httpx.Response(200, content=web[url])
@@ -116,6 +120,25 @@ def test_interrupted_model_download_changes_nothing_and_can_be_retried(tmp_path,
     pinned["state"]["broken"].clear()
     run(tmp_path, pinned)  # the next try works
     assert (data / "models" / "Qwen3-4B-Q4_K_M.gguf").read_bytes() == GOOD_MODEL
+
+
+def test_stalled_download_is_tried_again_and_setup_works(tmp_path, pinned):
+    # Live Windows CI: github.com once gave a ReadTimeout right after the model download.
+    pinned["state"]["broken_once"].update({MODEL_URL, ENGINE_URL})
+    lines: list[str] = []
+    info = setup_llamacpp(tmp_path / "data", tmp_path / "data" / "models", client=pinned["client"], say=lines.append)
+    assert Path(info["llama_server"]).read_bytes() == b"MZ fake server"
+    assert (tmp_path / "data" / "models" / "Qwen3-4B-Q4_K_M.gguf").read_bytes() == GOOD_MODEL
+    assert sum("trying again" in line and "ReadTimeout" in line for line in lines) == 2
+    assert leftovers(tmp_path / "data") == []
+
+
+def test_download_that_keeps_failing_stops_after_three_tries(tmp_path, pinned):
+    pinned["state"]["broken"].add(MODEL_URL)
+    with pytest.raises(SetupError, match="interrupted 3 times"):
+        run(tmp_path, pinned)
+    assert pinned["state"]["requests"].count(MODEL_URL) == 3
+    assert leftovers(tmp_path / "data") == []
 
 
 def test_sha_mismatch_is_deleted_and_working_install_kept(tmp_path, pinned):

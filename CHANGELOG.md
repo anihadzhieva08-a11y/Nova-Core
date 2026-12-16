@@ -15,6 +15,12 @@ the HTTP API has its own major version (`/v1`).
 - `scripts/smoke_live.py`: a Bulgarian chat check (answer must use Cyrillic) and a cancel check
   (a running answer is cancelled: 409 `cancelled`, nothing saved, the next chat still works).
 
+### Fixed
+- `nova-core setup`: an interrupted or stalled download (timeout, dropped connection) is tried
+  again, 3 tries in all, each from the start and still checked by size and SHA-256. Found by the
+  first live Windows run: github.com gave a 60 s ReadTimeout for the llama.cpp zip right after
+  the model download. Setup output is now flushed line by line.
+
 ## [0.1.7] - unreleased
 
 ### Fixed
