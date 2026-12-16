@@ -108,7 +108,6 @@ def make_backend(settings: Settings, command: list[str] | None = None) -> ModelB
                 port=urlparse(settings.llama_url).port or 80,
                 num_ctx=settings.num_ctx,
                 startup_timeout_s=settings.llama_startup_timeout_s,
-                pid_file=Path(settings.data_dir) / "llama-server.pid",
             )
         return LlamaCppClient(
             settings.llama_url,
