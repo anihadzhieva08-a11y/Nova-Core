@@ -150,16 +150,21 @@ def main() -> int:
 
         def chat_bg(model=model):
             # Bulgarian in its own conversation, so the isolation counts above stay the same.
-            # Core only tells nl from en, so we check that the answer uses Cyrillic letters.
+            # The question needs a sentence in words (a bare "2 + 3 = 5" has no letters at all).
+            # Only letter counts go into the report, never the answer itself.
             bcid = "smoke-bg-" + uuid.uuid4().hex[:6]
             r = c.post("/v1/chat", json={"mode": "work", "conversation_id": bcid, "model": model,
-                                         "message": "Здравей, Нова! Колко е 2 + 3? Отговори с едно изречение на български."})
+                                         "message": "Здравей, Нова! Какво можеш да правиш? Отговори с едно кратко изречение."})
             assert r.status_code == 200, r.json()["error"]["code"]
             text = (r.json().get("message") or {}).get("content") or ""
-            assert any("\u0400" <= ch <= "\u04ff" for ch in text), "answer has no Cyrillic letters"
+            cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+            lat = sum(1 for ch in text if ch.isascii() and ch.isalpha())
             for mode in ("work", "personal"):
                 c.delete(f"/v1/conversations/{mode}/{bcid}")
-            return {"model_ms": r.json()["timings"]["model_ms"], "cyrillic": True}
+            detail = {"model_ms": r.json()["timings"]["model_ms"], "language": r.json()["language"],
+                      "cyrillic_letters": cyr, "latin_letters": lat}
+            assert r.json()["language"] == "bg" and cyr > lat, detail
+            return detail
 
         def cancel(model=model):
             # Start a long answer in the background, cancel it, and check that it ends with
