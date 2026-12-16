@@ -115,10 +115,11 @@ starts `llama-server` with the default model on `127.0.0.1:8766`, with
 (passed in the environment, never on the command line). `/v1/status` says
 `runtime.name: "llamacpp"` and `problem: "loading the model"` until it is ready.
 A crashed llama-server is started again on the next chat; asking for the other
-model restarts it with that file; `nova-core stop` stops it too. If Core itself
-was killed, the next start stops the llama-server it left behind (from
-`llama-server.pid` in the data folder). A port used by another program is
-refused, never shared.
+model restarts it with that file; `nova-core stop` stops it too. llama-server
+is tied to Core: on Windows it runs in a Job Object and on Linux it gets a
+parent-death signal, so it also ends when Core is killed. A port used by
+another program is refused, never shared, and Core never signals a process it
+did not start itself (no PID files).
 
 There is no `setup` command yet: download llama.cpp and the GGUF yourself (see
 [research/no-ollama.md](research/no-ollama.md) for the files and the SHA-256).

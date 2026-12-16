@@ -282,7 +282,6 @@ async def test_core_chat_and_tool_round_trip_through_llama_server(llama):
         await backend.aclose()
         app.state.store.close()
     assert not alive(pid)  # no orphan llama-server
-    assert not (Path(llama["settings"].data_dir) / "llama-server.pid").exists()
 
 
 async def test_fake_server_refuses_calls_without_the_key(llama):
@@ -353,34 +352,50 @@ async def test_other_model_restarts_with_its_file(llama):
         await backend.aclose()
 
 
-async def test_left_over_server_from_a_killed_core_is_stopped(llama):
-    port = llama["port"]
-    models_dir = llama["models"]
-    env = {**os.environ, "LLAMA_API_KEY": "old", "FAKE_LLAMA_LOAD_S": "0"}
-    old = subprocess.Popen(FAKE_COMMAND + ["-m", str(models_dir / MODEL_FILES["qwen3:4b"]), "--port", str(port)], env=env)
+HOLDER = """
+import asyncio, sys
+from pathlib import Path
+from nova_core.llamacpp import LlamaServerProcess
+
+async def main():
+    proc = LlamaServerProcess([sys.executable, sys.argv[1]], Path(sys.argv[2]), port=int(sys.argv[3]), startup_timeout_s=20)
+    await proc.ensure("qwen3:4b")
+    print(proc.pid, flush=True)
+    await asyncio.sleep(60)
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no parent-death signal or Job Object")
+def test_killed_core_takes_llama_server_with_it(llama, tmp_path):
+    """Core is killed hard (no clean stop): its llama-server must not keep running (ChatGPT's QA)."""
+    holder = tmp_path / "holder.py"
+    holder.write_text(HOLDER)
+    core = subprocess.Popen([sys.executable, str(holder), FAKE, str(llama["models"]), str(llama["port"])],
+                            stdout=subprocess.PIPE, text=True)
     try:
-        for _ in range(80):
-            try:
-                httpx.get(f"http://127.0.0.1:{port}/health", trust_env=False)
+        child = int(core.stdout.readline().strip())
+        assert alive(child)
+        core.kill()  # SIGKILL on Linux, TerminateProcess on Windows: no clean-up code runs
+        core.wait()
+        for _ in range(50):
+            if not alive(child):
                 break
-            except httpx.HTTPError:
-                time.sleep(0.1)
-        pid_file = Path(llama["settings"].data_dir) / "llama-server.pid"
-        pid_file.parent.mkdir(parents=True, exist_ok=True)
-        pid_file.write_text(str(old.pid))  # what a killed Core leaves behind
-        backend = make_backend(llama["settings"], command=FAKE_COMMAND)
-        try:
-            r = await backend.chat("qwen3:4b", [{"role": "user", "content": "hi"}])
-            assert r.content.startswith("Hello") and backend.process.pid != old.pid
-            old.wait(timeout=5)
-        finally:
-            await backend.aclose()
+            time.sleep(0.1)
+        assert not alive(child)
     finally:
-        if old.poll() is None:
-            old.kill()
+        if core.poll() is None:
+            core.kill()
 
 
-async def test_port_used_by_another_program_is_refused(llama):
+async def test_port_used_by_another_program_is_refused(llama, monkeypatch):
+    """A busy port is refused and NOTHING is signalled, even with an old PID file around (ChatGPT's QA):
+    a PID from an earlier run may belong to any program by now."""
+    pid_file = Path(llama["settings"].data_dir) / "llama-server.pid"
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text("424242")  # stale or reused PID
+    signalled = []
     env = {**os.environ, "FAKE_LLAMA_LOAD_S": "0"}
     other = subprocess.Popen(FAKE_COMMAND + ["-m", str(llama["models"] / MODEL_FILES["qwen3:4b"]),
                                              "--port", str(llama["port"])], env=env)
@@ -393,10 +408,13 @@ async def test_port_used_by_another_program_is_refused(llama):
                 time.sleep(0.1)
         backend = make_backend(llama["settings"], command=FAKE_COMMAND)  # no pid file: not ours
         try:
-            with pytest.raises(NovaError) as e:
+            with monkeypatch.context() as m, pytest.raises(NovaError) as e:
+                m.setattr(os, "kill", lambda pid, sig: signalled.append((pid, sig)))  # records instead of signalling
                 await backend.chat("qwen3:4b", [{"role": "user", "content": "hi"}])
             assert e.value.code == "runtime_error" and "already used" in e.value.message
             assert backend.process.pid is None and other.poll() is None  # the other program keeps running
+            assert signalled == []  # no process was signalled
+            assert pid_file.read_text() == "424242"  # Core does not use PID files at all
         finally:
             await backend.aclose()
     finally:

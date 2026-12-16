@@ -3,6 +3,16 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.3] - unreleased
+
+### Fixed
+- llama.cpp runtime start-up (ChatGPT's QA): Core no longer reads a PID file and signals that PID
+  when port 8766 is busy. A PID from an earlier run can belong to any program by now. A busy port
+  is now always refused without signalling anything.
+- llama-server no longer outlives a killed Core: it runs in a Windows Job Object that ends it when
+  Core's handle closes, and on Linux it gets a parent-death signal. Tested by killing a Core process
+  hard on both systems.
+
 ## [0.1.2] - unreleased
 
 ### Added
@@ -10,8 +20,8 @@ the HTTP API has its own major version (`/v1`).
   `llama-server` instead of Ollama. Ollama stays the default until the Windows check is done.
   - Core starts `llama-server` itself (`NOVA_CORE_LLAMA_SERVER`) on `127.0.0.1:8766` with
     `--offline`, `--no-webui`, `--jinja` and a new random API key per start (in the environment,
-    not on the command line), restarts it after a crash or for the other model, stops it with Core,
-    and stops one that a killed Core left behind. A port used by another program is refused.
+    not on the command line), restarts it after a crash or for the other model and stops it with
+    Core. A port used by another program is refused.
   - Same API and errors as with Ollama: `model_missing` names the missing GGUF file, a broken model
     file gives `runtime_error` with the exit code, plus `runtime_unavailable` while loading,
     `inference_timeout` and `insufficient_memory`. Qwen3 runs without thinking (`enable_thinking: false`).

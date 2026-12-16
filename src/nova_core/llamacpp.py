@@ -25,6 +25,7 @@ import logging
 import os
 import secrets
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -128,6 +129,63 @@ def _usage(data: dict[str, Any], key: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _end_with_parent() -> None:
+    """Linux, in the new process before llama-server runs: end it when Core ends, even when Core is killed."""
+    import ctypes
+
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def _kill_on_close_job(pid: int) -> Any:
+    """Windows: put llama-server in a Job Object that ends it when the job's last handle closes.
+    Core holds that handle, and Windows closes it when Core ends in any way (also when killed).
+    Gives the job handle, or None if Windows refused (then llama-server is only stopped normally)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in ("ReadOperationCount", "WriteOperationCount",
+                    "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    JobObjectExtendedLimitInformation = 9
+    PROCESS_SET_QUOTA_AND_TERMINATE = 0x0101
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        log.warning("llama-server: no Job Object (error %s)", ctypes.get_last_error())
+        return None
+    info = ExtendedLimits()
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    process = kernel32.OpenProcess(PROCESS_SET_QUOTA_AND_TERMINATE, False, pid)
+    ok = bool(process) and kernel32.SetInformationJobObject(
+        wintypes.HANDLE(job), JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)
+    ) and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(process))
+    if process:
+        kernel32.CloseHandle(wintypes.HANDLE(process))
+    if not ok:
+        log.warning("llama-server: could not use a Job Object (error %s)", ctypes.get_last_error())
+        kernel32.CloseHandle(wintypes.HANDLE(job))
+        return None
+    return job
+
+
 class LlamaServerProcess:
     """One llama-server process that Core owns: start, restart for another model, stop."""
 
@@ -139,10 +197,8 @@ class LlamaServerProcess:
         port: int,
         num_ctx: int = 4096,
         startup_timeout_s: float = 180.0,
-        pid_file: Path | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self.pid_file = pid_file  # remembers our llama-server, to stop it after Core was killed
         self.command = list(command)  # the program (and, in tests, its interpreter)
         self.models_dir = Path(models_dir)
         self.port = port
@@ -153,6 +209,7 @@ class LlamaServerProcess:
         self.problem: str | None = None  # why the last start failed, for /v1/status
         self.last_lines: collections.deque[str] = collections.deque(maxlen=20)
         self._proc: asyncio.subprocess.Process | None = None
+        self._job: Any = None  # Windows Job Object that holds llama-server
         self._reader: asyncio.Task | None = None
         self._lock = asyncio.Lock()
         self._http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", transport=transport,
@@ -191,35 +248,9 @@ class LlamaServerProcess:
         except httpx.HTTPError:
             return False
 
-    async def _stop_left_over(self) -> None:
-        """Core was killed earlier and its llama-server kept running: stop that one (from the pid file)."""
-        try:
-            pid = int(self.pid_file.read_text().strip()) if self.pid_file and self.pid_file.is_file() else 0
-        except (OSError, ValueError):
-            pid = 0
-        if pid <= 0:
-            return
-        try:
-            os.kill(pid, signal.SIGTERM)  # on Windows this ends the process
-            log.info("stopped a llama-server left over from an earlier run (pid %s)", pid)
-        except OSError:
-            pass
-        for _ in range(20):
-            if not await self._port_in_use():
-                break
-            await asyncio.sleep(0.25)
-        self._forget_pid()
-
-    def _forget_pid(self) -> None:
-        if self.pid_file:
-            try:
-                self.pid_file.unlink(missing_ok=True)
-            except OSError:
-                pass
-
     async def _start(self, model: str, path: Path) -> None:
-        if await self._port_in_use():
-            await self._stop_left_over()
+        # A busy port is always refused. Core never stops or signals a process it did not start
+        # itself in this run (a PID from earlier could belong to any program by now).
         if await self._port_in_use():
             self.problem = f"another program already uses port {self.port}"
             raise NovaError("runtime_error", 502, f"Port {self.port} is already used by another program. "
@@ -231,24 +262,21 @@ class LlamaServerProcess:
             "-m", str(path), "--alias", model, "--host", "127.0.0.1", "--port", str(self.port),
             "--jinja", "-c", str(self.num_ctx), "--no-webui", "--offline",
         ]
-        flags = getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         self.last_lines.clear()
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE, env=env, creationflags=flags,
+                preexec_fn=_end_with_parent if sys.platform.startswith("linux") else None,
             )
         except OSError as exc:
             self.problem = f"llama-server could not start ({type(exc).__name__})"
             raise NovaError("runtime_unavailable", 503, f"llama-server could not be started from {self.command[-1]}. "
                             "Run 'nova-core doctor'.", retryable=True) from None
         self._reader = asyncio.create_task(self._read_output(self._proc))
-        if self.pid_file:
-            try:
-                self.pid_file.parent.mkdir(parents=True, exist_ok=True)
-                self.pid_file.write_text(str(self._proc.pid))
-            except OSError:
-                pass
+        if sys.platform == "win32":
+            self._job = _kill_on_close_job(self._proc.pid)  # ends llama-server when Core ends, even when killed
         self.model = model
         log.info("llama-server started (pid %s, model %s)", self._proc.pid, model)
         deadline = time.monotonic() + self.startup_timeout_s
@@ -294,11 +322,14 @@ class LlamaServerProcess:
                 proc.kill()
                 await proc.wait()
             log.info("llama-server stopped (pid %s)", proc.pid)
-        if proc is not None:
-            self._forget_pid()
         if self._reader is not None:
             self._reader.cancel()
             self._reader = None
+        if self._job is not None:
+            import ctypes
+
+            ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(self._job))
+            self._job = None
         self.model = None
 
     async def stop(self) -> None:
