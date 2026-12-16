@@ -1,0 +1,37 @@
+name: Verify pinned downloads
+
+# Downloads every file that `nova-core setup --engine llamacpp` would download, from
+# its official source, and checks its size and SHA-256 against src/nova_core/pins.py.
+on:
+  pull_request:
+    paths: ["src/nova_core/pins.py", "src/nova_core/setup_engine.py", "scripts/verify_pins.py",
+            ".github/workflows/verify-pins.yml"]
+  push:
+    branches: [main]
+    paths: ["src/nova_core/pins.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download and check every pinned file
+        run: python scripts/verify_pins.py
+      - name: Real setup run (downloads, follows the real redirects, checks, installs)
+        shell: bash
+        run: |
+          python -m pip install -e . > /dev/null
+          export NOVA_CORE_DATA_DIR="$RUNNER_TEMP/novacore"
+          nova-core setup --engine llamacpp --gpu --light
+          cat "$NOVA_CORE_DATA_DIR/engine/installed.json"
+          ls -la "$NOVA_CORE_DATA_DIR/models" "$NOVA_CORE_DATA_DIR/engine"
+          echo "--- second run: everything is already there, nothing is downloaded"
+          nova-core setup --engine llamacpp --gpu --light
+          find "$NOVA_CORE_DATA_DIR" -name "*.part" -o -name ".new-*" -o -name ".download-*" | (! grep .)

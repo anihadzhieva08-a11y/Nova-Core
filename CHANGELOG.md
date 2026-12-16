@@ -3,6 +3,20 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.5] - unreleased
+
+### Added
+- `nova-core setup --engine llamacpp [--gpu] [--light]`: downloads llama.cpp build b12939 (Windows
+  x64, CPU or Vulkan) and the official Qwen3 GGUF (4B, optional 1.7B) at fixed commits, and uses a
+  file only when its size and SHA-256 match `src/nova_core/pins.py`. Downloads go to `.part` files
+  and the engine is unpacked next to the old one, so a failed, interrupted or wrong download changes
+  nothing; zip entries outside the folder, redirects to other hosts or plain http, and low disk space
+  are refused. It does not switch the runtime: Ollama stays the default.
+- With `NOVA_CORE_RUNTIME=llamacpp`, Core uses the llama-server that setup installed
+  (`engine/installed.json`); `nova-core doctor` checks it.
+- `.github/workflows/verify-pins.yml` downloads every pinned file from its official source and checks
+  it whenever the pins change. The Qwen3-4B hash matches Hugging Face's own record.
+
 ## [0.1.4] - unreleased
 
 ### Fixed

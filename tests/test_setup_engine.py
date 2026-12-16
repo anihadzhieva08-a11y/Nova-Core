@@ -1,0 +1,206 @@
+"""`nova-core setup --engine llamacpp` with fake downloads: only checked files are used, an
+interrupted or wrong download never breaks a working install, and Ollama stays the default."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+import zipfile
+from collections import namedtuple
+from pathlib import Path
+
+import httpx
+import pytest
+
+from nova_core import cli, pins
+from nova_core.app import make_backend
+from nova_core.config import Settings
+from nova_core.setup_engine import SetupError, installed_llama_server, setup_llamacpp
+
+ENGINE_URL = "https://github.com/ggml-org/llama.cpp/releases/download/bTEST/llama-bTEST-bin-win-cpu-x64.zip"
+MODEL_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/abc/Qwen3-4B-Q4_K_M.gguf"
+
+
+def make_zip(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+GOOD_ZIP = make_zip({"llama-server.exe": b"MZ fake server", "ggml.dll": b"dll", "LICENSE-LLVM-OpenMP": b"lic"})
+GOOD_MODEL = b"GGUF" + bytes(range(256)) * 40
+
+
+class Broken(httpx.SyncByteStream):
+    """A download that stops halfway (the connection drops)."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __iter__(self):
+        yield self.data[: len(self.data) // 2]
+        raise httpx.ReadError("connection reset")
+
+
+@pytest.fixture
+def pinned(monkeypatch):
+    """Pins for small fake files, and a fake internet that serves them (changeable per test)."""
+    web = {ENGINE_URL: GOOD_ZIP, MODEL_URL: GOOD_MODEL}
+    state = {"broken": set(), "requests": [], "redirect": {}}
+    monkeypatch.setattr(pins, "LLAMA_CPP_TAG", "bTEST")
+    monkeypatch.setattr(pins, "ENGINES", {"cpu": {"url": ENGINE_URL, "size": len(GOOD_ZIP), "sha256": sha(GOOD_ZIP)},
+                                          "vulkan": {"url": ENGINE_URL, "size": 0, "sha256": "TBD"}})
+    monkeypatch.setattr(pins, "MODELS", {"qwen3:4b": {"file": "Qwen3-4B-Q4_K_M.gguf", "url": MODEL_URL,
+                                                      "size": len(GOOD_MODEL), "sha256": sha(GOOD_MODEL),
+                                                      "license": "Apache-2.0"}})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        state["requests"].append(url)
+        if url in state["redirect"]:
+            return httpx.Response(302, headers={"location": state["redirect"][url]})
+        if url not in web:
+            return httpx.Response(404)
+        if url in state["broken"]:
+            return httpx.Response(200, stream=Broken(web[url]))
+        return httpx.Response(200, content=web[url])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    yield {"web": web, "state": state, "client": client}
+    client.close()
+
+
+def run(tmp_path, pinned, **kw):
+    return setup_llamacpp(tmp_path / "data", tmp_path / "data" / "models", client=pinned["client"],
+                          say=lambda line: None, **kw)
+
+
+def leftovers(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.rglob("*") if p.name.endswith(".part") or p.name.startswith((".new-", ".old-", ".download-")))
+
+
+def test_setup_installs_checked_files_and_keeps_ollama_default(tmp_path, pinned):
+    info = run(tmp_path, pinned)
+    data = tmp_path / "data"
+    server = Path(info["llama_server"])
+    assert server == data / "engine" / "llama-bTEST-cpu" / "llama-server.exe" and server.read_bytes() == b"MZ fake server"
+    assert (data / "models" / "Qwen3-4B-Q4_K_M.gguf").read_bytes() == GOOD_MODEL
+    assert json.loads((data / "engine" / "installed.json").read_text())["sha256"] == sha(GOOD_ZIP)
+    assert installed_llama_server(data) == str(server)
+    assert leftovers(data) == []
+    # Ollama stays the default; with NOVA_CORE_RUNTIME=llamacpp the installed llama-server is used
+    assert Settings(data_dir=data).runtime == "ollama"
+    backend = make_backend(Settings(data_dir=data, runtime="llamacpp"))
+    assert backend.process is not None and backend.process.command == [str(server)]
+    # a second run finds everything checked and downloads nothing
+    pinned["state"]["requests"].clear()
+    run(tmp_path, pinned)
+    assert pinned["state"]["requests"] == []
+
+
+def test_interrupted_model_download_changes_nothing_and_can_be_retried(tmp_path, pinned):
+    pinned["state"]["broken"].add(MODEL_URL)
+    with pytest.raises(SetupError, match="interrupted"):
+        run(tmp_path, pinned)
+    data = tmp_path / "data"
+    assert not (data / "models" / "Qwen3-4B-Q4_K_M.gguf").exists() and leftovers(data) == []
+    assert not (data / "engine" / "installed.json").exists()
+    pinned["state"]["broken"].clear()
+    run(tmp_path, pinned)  # the next try works
+    assert (data / "models" / "Qwen3-4B-Q4_K_M.gguf").read_bytes() == GOOD_MODEL
+
+
+def test_sha_mismatch_is_deleted_and_working_install_kept(tmp_path, pinned):
+    run(tmp_path, pinned)  # a working install
+    data = tmp_path / "data"
+    model = data / "models" / "Qwen3-4B-Q4_K_M.gguf"
+    model.write_bytes(b"GGUF changed by hand")  # the model must be downloaded again...
+    pinned["web"][MODEL_URL] = GOOD_MODEL[:-1] + b"X"  # ...but the server now gives a different file
+    with pytest.raises(SetupError, match="SHA-256 differs"):
+        run(tmp_path, pinned)
+    assert model.read_bytes() == b"GGUF changed by hand"  # the file on disk is untouched, not replaced
+    assert leftovers(data) == []
+    assert installed_llama_server(data)  # the engine install still works
+
+
+def test_interrupted_engine_update_keeps_the_old_engine(tmp_path, pinned):
+    run(tmp_path, pinned)
+    data = tmp_path / "data"
+    server = data / "engine" / "llama-bTEST-cpu" / "llama-server.exe"
+    (data / "engine" / "llama-bTEST-cpu" / ".nova-pin").write_text("an older pin")  # setup wants to update it
+    pinned["state"]["broken"].add(ENGINE_URL)
+    with pytest.raises(SetupError, match="interrupted"):
+        run(tmp_path, pinned)
+    assert server.read_bytes() == b"MZ fake server" and installed_llama_server(data) == str(server)
+    assert leftovers(data) == []
+
+
+def test_zip_without_server_or_with_unsafe_path_is_refused(tmp_path, pinned, monkeypatch):
+    for bad in (make_zip({"readme.txt": b"no server"}), make_zip({"llama-server.exe": b"x", "../evil.txt": b"x"})):
+        pinned["web"][ENGINE_URL] = bad
+        monkeypatch.setitem(pins.ENGINES, "cpu", {"url": ENGINE_URL, "size": len(bad), "sha256": sha(bad)})
+        with pytest.raises(SetupError, match="no llama-server.exe|unsafe path"):
+            run(tmp_path, pinned)
+        data = tmp_path / "data"
+        assert not (data / "engine" / "llama-bTEST-cpu").exists() and leftovers(data) == []
+        assert not (tmp_path / "data" / "evil.txt").exists() and not (data / "evil.txt").exists()
+
+
+def test_redirect_to_other_host_or_http_is_refused(tmp_path, pinned):
+    for target in ("https://evil.example/model.gguf", "http://huggingface.co/model.gguf",
+                   "https://hf.co.evil.example/model.gguf", "https://evilhf.co/model.gguf"):
+        pinned["state"]["redirect"][MODEL_URL] = target
+        with pytest.raises(SetupError, match="not an official source"):
+            run(tmp_path, pinned)
+        assert target not in pinned["state"]["requests"]
+    # a redirect to Hugging Face's regional download server is followed (seen in the real run)
+    cdn = "https://us.aws.cdn.hf.co/repos/x/Qwen3-4B-Q4_K_M.gguf"
+    pinned["web"][cdn] = GOOD_MODEL
+    pinned["state"]["redirect"][MODEL_URL] = cdn
+    run(tmp_path, pinned)
+    assert cdn in pinned["state"]["requests"]
+
+
+def test_not_enough_disk_space_downloads_nothing(tmp_path, pinned, monkeypatch):
+    Usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: Usage(10**9, 10**9, 1000))
+    with pytest.raises(SetupError, match="Not enough free disk space"):
+        run(tmp_path, pinned)
+    assert pinned["state"]["requests"] == []
+
+
+def test_unpinned_variant_is_refused(tmp_path, pinned):
+    with pytest.raises(SetupError, match="no checked download"):
+        run(tmp_path, pinned, variant="vulkan")
+    assert pinned["state"]["requests"] == []
+
+
+def test_real_pins_are_complete():
+    """Every real pin has a size and a SHA-256 and only uses official https hosts."""
+    from importlib import reload
+
+    real = reload(pins)
+    for pin in list(real.ENGINES.values()) + list(real.MODELS.values()):
+        assert pin["size"] > 0 and len(pin["sha256"]) == 64
+        assert pin["url"].startswith("https://") and real.is_allowed_host(httpx.URL(pin["url"]).host)
+    assert real.MODELS["qwen3:4b"]["sha256"] == "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+
+
+def test_cli_setup_reports_failure_plainly(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("NOVA_CORE_DATA_DIR", str(tmp_path))
+
+    def fail(*args, **kwargs):
+        raise SetupError("The download of Qwen3-4B-Q4_K_M.gguf was interrupted (ReadError). Nothing was changed; run the setup again.")
+
+    monkeypatch.setattr("nova_core.setup_engine.setup_llamacpp", fail)
+    assert cli.main(["setup", "--engine", "llamacpp"]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("[FAIL] The download of Qwen3-4B-Q4_K_M.gguf was interrupted")
