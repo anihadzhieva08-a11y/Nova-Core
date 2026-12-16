@@ -204,3 +204,73 @@ def test_cli_setup_reports_failure_plainly(tmp_path, monkeypatch, capsys):
     assert cli.main(["setup", "--engine", "llamacpp"]) == 1
     out = capsys.readouterr().out
     assert out.startswith("[FAIL] The download of Qwen3-4B-Q4_K_M.gguf was interrupted")
+
+
+# -- repair and rollback (ChatGPT's QA, 16 Dec 22:07Z) ------------------------------------------
+def engine_dir(tmp_path) -> Path:
+    return tmp_path / "data" / "engine" / "llama-bTEST-cpu"
+
+
+def test_failed_swap_during_repair_restores_the_previous_engine(tmp_path, pinned, monkeypatch):
+    """ChatGPT's repro: working setup, marker removed (forces a same-tag repair), and moving the
+    new folder into place fails with PermissionError. The previous engine must be used again."""
+    import nova_core.setup_engine as se
+
+    run(tmp_path, pinned)
+    data = tmp_path / "data"
+    server = engine_dir(tmp_path) / "llama-server.exe"
+    (engine_dir(tmp_path) / ".nova-pin").unlink()
+    real_replace = se.os.replace
+
+    def deny_new_folder(src, dst):
+        if Path(src).name.startswith(".new-"):
+            raise PermissionError("in use")
+        return real_replace(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(se.os, "replace", deny_new_folder)
+        with pytest.raises(SetupError, match="previous one is kept"):
+            run(tmp_path, pinned)
+    assert server.read_bytes() == b"MZ fake server"
+    assert installed_llama_server(data) == str(server)  # empty before this fix
+    assert leftovers(data) == []
+    run(tmp_path, pinned)  # without the fault the repair finishes
+    assert json.loads((engine_dir(tmp_path) / ".nova-pin").read_text())["zip_sha256"] == sha(GOOD_ZIP)
+
+
+@pytest.mark.parametrize("new_in_place", [False, True])
+def test_interrupted_swap_is_recovered_before_any_backup_is_deleted(tmp_path, pinned, new_in_place):
+    """Setup stopped in the middle of a swap (power cut): the next run first puts the old engine back
+    (or keeps the new one when it was already in place) and only then removes the backup."""
+    run(tmp_path, pinned)
+    data = tmp_path / "data"
+    dest = engine_dir(tmp_path)
+    old = data / "engine" / ".old-llama-bTEST-cpu"
+    if new_in_place:
+        shutil.copytree(dest, old)  # crash after the new folder moved in, before the backup was removed
+    else:
+        dest.rename(old)  # crash after the old folder moved away, before the new one moved in
+        assert installed_llama_server(data) == ""
+    pinned["state"]["broken"].add(ENGINE_URL)  # no engine download is needed (and none would work)
+    pinned["state"]["requests"].clear()
+    run(tmp_path, pinned)
+    assert ENGINE_URL not in pinned["state"]["requests"]
+    assert installed_llama_server(data) == str(dest / "llama-server.exe")
+    assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server" and not old.exists()
+
+
+@pytest.mark.parametrize("damage", ["changed_server", "missing_dll", "extra_wrong_marker_files"])
+def test_damaged_engine_is_repaired_even_when_the_marker_matches(tmp_path, pinned, damage):
+    run(tmp_path, pinned)
+    dest = engine_dir(tmp_path)
+    if damage == "changed_server":
+        (dest / "llama-server.exe").write_bytes(b"MZ damaged")
+    elif damage == "missing_dll":
+        (dest / "ggml.dll").unlink()
+    else:  # a marker that names the pin but lists no files (old format or edited)
+        (dest / ".nova-pin").write_text(json.dumps({"zip_sha256": sha(GOOD_ZIP), "files": {}}))
+    pinned["state"]["requests"].clear()
+    run(tmp_path, pinned)
+    assert ENGINE_URL in pinned["state"]["requests"]  # it noticed and downloaded the engine again
+    assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server" and (dest / "ggml.dll").is_file()
+    assert leftovers(tmp_path / "data") == []

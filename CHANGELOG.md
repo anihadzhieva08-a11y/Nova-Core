@@ -3,6 +3,17 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.6] - unreleased
+
+### Fixed
+- `nova-core setup` repair (ChatGPT's QA): when putting a new llama.cpp folder in place failed (for
+  example PermissionError because a file is in use), the previous engine stayed in `.old-*` and
+  Core found no llama-server. Now the previous engine is moved back and the setup says so.
+- A setup that was stopped in the middle of a swap is recovered first on the next run (the old
+  engine is put back, or the new one kept), before any backup is deleted.
+- The engine marker now holds the SHA-256 of every unpacked file, so a damaged or missing
+  `llama-server.exe` or DLL is repaired even when the marker still names the right build.
+
 ## [0.1.5] - unreleased
 
 ### Added
