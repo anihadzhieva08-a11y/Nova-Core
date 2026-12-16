@@ -3,6 +3,14 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.4] - unreleased
+
+### Fixed
+- llama.cpp runtime start-up (ChatGPT's QA): the "is port 8766 free?" check no longer asks HTTP
+  `/health`. Core tries to take the port itself (a socket bind, exclusive on Windows); if that fails
+  for any reason the port counts as busy. A program that accepts connections but does not speak
+  HTTP (or stays silent) now also blocks the start. No llama-server is started and nothing is signalled.
+
 ## [0.1.3] - unreleased
 
 ### Fixed
