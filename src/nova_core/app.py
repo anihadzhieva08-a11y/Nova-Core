@@ -58,7 +58,7 @@ class ChatRequest(BaseModel):
     message: str | None = Field(default=None, min_length=1)
     tool_results: list[ToolResultIn] | None = Field(default=None, min_length=1, max_length=16)
     model: Literal["qwen3:4b", "qwen3:1.7b"] | None = None
-    language: Literal["auto", "en", "nl"] = "auto"
+    language: Literal["auto", "en", "nl", "bg"] = "auto"
     request_id: str | None = Field(default=None, pattern=ID_PATTERN)
 
     @model_validator(mode="after")

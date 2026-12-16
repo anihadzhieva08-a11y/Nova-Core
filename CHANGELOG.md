@@ -3,6 +3,14 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.8] - unreleased
+
+### Fixed
+- Bulgarian (found by the live Windows check with the real Qwen3-4B): Core only knew English and
+  Dutch, so a Bulgarian message was treated as English and the model was told "Always reply in
+  English". Now text with more Cyrillic than Latin letters is Bulgarian (`language: "bg"`), the
+  model is told to reply in Bulgarian, and `"bg"` can also be chosen in the chat request.
+
 ## [0.1.7] - unreleased
 
 ### Fixed
