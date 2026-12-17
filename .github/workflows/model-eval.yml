@@ -1,0 +1,106 @@
+name: Model comparison (Windows CPU, held-out questions)
+
+# Compares local models on the held-out questions in evals/heldout.json (English, Dutch,
+# Bulgarian; never used in other tests), on a clean Windows runner with only the CPU:
+# accuracy, reply language, latency and llama-server peak RAM per model (scripts/eval_models.py).
+# Started by hand only (Actions > this workflow > Run workflow), so it never runs on a push.
+# It measures; it does not fail on model quality. Not a test on Moonly's PC.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Models to compare (comma separated, must be pinned in src/nova_core/pins.py)"
+        default: "qwen3:4b,qwen3:1.7b"
+      repeats:
+        description: "How many times each question is asked per model"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      NOVA_CORE_RUNTIME: llamacpp
+      NOVA_CORE_INFERENCE_TIMEOUT: "600"
+      NOVA_CORE_LLAMA_STARTUP_TIMEOUT: "600"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Nova-Core (+ psutil to measure RAM)
+        run: python -m pip install -e . psutil | Out-Null
+      - name: Temporary data folder
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "novacore-$(Get-Random)"
+          "NOVA_CORE_DATA_DIR=$data" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: No Ollama on this machine
+        run: |
+          if (Get-Command ollama -ErrorAction SilentlyContinue) { throw "ollama is installed on this runner" }
+          Write-Host "OK: no ollama command."
+      - name: Setup (pinned CPU llama.cpp + both pinned Qwen3 models, checked)
+        run: |
+          nova-core setup --engine llamacpp --light
+          if ($LASTEXITCODE -ne 0) { throw "setup failed" }
+          Get-Content "$env:NOVA_CORE_DATA_DIR\engine\installed.json"
+      - name: Block outbound network for Python, nova-core and llama-server
+        run: |
+          $python = (python -c "import sys; print(sys.executable)")
+          $launcher = (Get-Command nova-core).Source
+          $server = (Get-Content "$env:NOVA_CORE_DATA_DIR\engine\installed.json" | ConvertFrom-Json).llama_server
+          # Every address except loopback (127.0.0.0/8 and ::1).
+          $remote = @("0.0.0.0-126.255.255.255", "128.0.0.0-255.255.255.255",
+                      "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+          Set-NetFirewallProfile -All -Enabled True -LogBlocked True
+          foreach ($prog in @($python, $launcher, $server)) {
+            New-NetFirewallRule -DisplayName "Nova live check: no outbound for $(Split-Path $prog -Leaf)" `
+              -Direction Outbound -Action Block -Program $prog -RemoteAddress $remote | Out-Null
+            Write-Host "Blocked outbound: $prog"
+          }
+          Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultOutboundAction, LogBlocked, LogFileName
+      - name: Prove the block works (Python cannot reach github.com)
+        run: |
+          python -c "import urllib.request, sys
+          try:
+              urllib.request.urlopen('https://github.com', timeout=15)
+          except Exception as exc:
+              print('OK: outbound blocked:', type(exc).__name__)
+              sys.exit(0)
+          print('FAIL: Python reached github.com through the firewall')
+          sys.exit(1)"
+          if ($LASTEXITCODE -ne 0) { throw "the outbound block does not work" }
+      - name: Start Core, compare the models, stop Core
+        env:
+          MODELS: ${{ inputs.models }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          $logs = Join-Path $env:RUNNER_TEMP "corelogs"
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          $core = Start-Process -FilePath nova-core -ArgumentList serve -NoNewWindow -PassThru `
+            -RedirectStandardOutput "$logs\serve.out.txt" -RedirectStandardError "$logs\serve.err.txt"
+          try {
+            $t0 = Get-Date
+            do {
+              Start-Sleep -Seconds 5
+              nova-core status *> $null
+              $ready = ($LASTEXITCODE -eq 0)
+            } until ($ready -or ((Get-Date) - $t0).TotalSeconds -gt 600 -or $core.HasExited)
+            if (-not $ready) { nova-core status; throw "Core did not become ready" }
+            python scripts/eval_models.py --models "$env:MODELS" --repeats "$env:REPEATS" --out eval-report.json
+            if ($LASTEXITCODE -ne 0) { throw "the comparison did not finish" }
+          } finally {
+            nova-core stop
+            $core.WaitForExit(60000) | Out-Null
+            Write-Host "--- machine"
+            Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-Table
+            "RAM GB: {0:n1}" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-eval-report
+          path: eval-report.json
+          if-no-files-found: warn

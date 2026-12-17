@@ -76,6 +76,17 @@ if a llama-server is left running. The report is uploaded as the `live-report-wi
 artifact. This is **Live (CI runner)**: it does not replace the desktop QA on a real PC with
 the Nova app.
 
+## Model comparison in CI (Windows, held-out questions)
+
+`.github/workflows/model-eval.yml` runs only when started by hand (Actions > "Model comparison" >
+Run workflow; inputs: models, repeats). On a clean Windows runner (CPU only, no Ollama, outbound
+blocked like the live check) it installs the pinned engine and both pinned Qwen3 models, then
+`scripts/eval_models.py` asks every question of `evals/heldout.json` `repeats` times per model and
+language, each in a new chat. The run page shows a table (right, in language, median and slowest
+answer, first answer with model load, peak RAM); `eval-report.json` (artifact) lists every miss.
+Only made-up public questions are used. Another model can only be compared after it is pinned
+(SHA-256 measured by `verify-pins.yml`) and its license is checked.
+
 ## Reporting results
 
 For each run, post: the commit SHA, the exact command, passed/failed/skipped counts, and the
