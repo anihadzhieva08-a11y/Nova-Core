@@ -53,17 +53,19 @@ _EN_WORDS = frozenset(
     "there and it do does we be will".split()
 )
 _WORD = re.compile(r"[a-zA-ZÀ-ÿ']+")
-_CYRILLIC = re.compile(r"[\u0400-\u04ff]")
-_LATIN = re.compile(r"[a-zA-ZÀ-ÿ]")
+_CYRILLIC_WORD = re.compile(r"[\u0400-\u04ff]+")
 
 
 def detect_language(text: str, fallback: str = "en") -> str:
-    # Bulgarian is written in Cyrillic: more Cyrillic than Latin letters means Bulgarian.
-    if len(_CYRILLIC.findall(text)) > len(_LATIN.findall(text)):
-        return "bg"
     words = [w.lower() for w in _WORD.findall(text)]
     nl = sum(1 for w in words if w in _NL_WORDS)
     en = sum(1 for w in words if w in _EN_WORDS)
+    # Bulgarian is written in Cyrillic. Product names stay Latin ("Отвори Microsoft Teams"),
+    # so we compare Cyrillic words with English/Dutch everyday words, not with all Latin words.
+    # "Call Иван tomorrow, can you?" has more English everyday words, so it stays English.
+    bg = len(_CYRILLIC_WORD.findall(text))
+    if bg > max(nl, en):
+        return "bg"
     if nl > en:
         return "nl"
     if en > nl:

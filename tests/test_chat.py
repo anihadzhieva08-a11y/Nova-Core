@@ -1,6 +1,7 @@
 import pytest
 
 from conftest import reply, send
+from nova_core.persona import detect_language
 
 
 async def test_chat_round_trip_persists(client, backend):
@@ -138,6 +139,23 @@ async def test_bulgarian_with_latin_words_is_still_bulgarian(client, backend):
 async def test_english_with_one_cyrillic_name_stays_english(client, backend):
     r = await send(client, message="Can you remind me to call Иван tomorrow?")
     assert r.json()["language"] == "en"
+
+
+@pytest.mark.parametrize("text,expected", [
+    # ChatGPT's QA: Bulgarian commands with Latin product names are Bulgarian
+    ("Отвори Microsoft Teams", "bg"),
+    ("Отвори Word", "bg"),
+    ("Пусни Spotify и отвори Outlook", "bg"),
+    ("Напомни ми за Packet Tracer утре", "bg"),
+    # English and Dutch controls with the same names, or with one Cyrillic name
+    ("Open Microsoft Teams please", "en"),
+    ("Can you open Teams for me?", "en"),
+    ("Can you remind me to call Иван tomorrow?", "en"),
+    ("Open Microsoft Teams alsjeblieft", "nl"),
+    ("Kun je Иван morgen bellen?", "nl"),
+])
+def test_language_with_latin_product_names(text, expected):
+    assert detect_language(text) == expected
 
 
 async def test_explicit_bulgarian_is_accepted(client, backend):

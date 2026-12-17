@@ -3,6 +3,14 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.10] - unreleased
+
+### Fixed
+- Bulgarian commands with Latin product names (ChatGPT's QA): "Отвори Microsoft Teams" counted as
+  English, because it has more Latin than Cyrillic letters. Now Core compares the number of
+  Cyrillic words with English/Dutch everyday words, so product names don't count. English and
+  Dutch sentences with one Cyrillic name ("call Иван tomorrow") stay English/Dutch.
+
 ## [0.1.9] - unreleased
 
 ### Added
