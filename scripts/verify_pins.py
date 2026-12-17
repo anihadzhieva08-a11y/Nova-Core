@@ -40,7 +40,7 @@ for kind, entries in (("engine", ENGINES), ("model", MODELS)):
             names = zipfile.ZipFile(keep).namelist()
             print(f"  {name} zip: {len(names)} files; llama-server.exe: {'llama-server.exe' in names}; "
                   f"licence files: {[n for n in names if 'license' in n.lower() or 'licence' in n.lower()]}")
-for repo in ("Qwen/Qwen3-4B-GGUF", "Qwen/Qwen3-1.7B-GGUF"):
+for repo in ("Qwen/Qwen3-4B-GGUF", "Qwen/Qwen3-1.7B-GGUF", "ggml-org/Qwen3-1.7B-GGUF"):
     with urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}", timeout=60) as resp:
         print(f"{repo} commit: {json.load(resp).get('sha')}")
 print(f"llama.cpp tag {LLAMA_CPP_TAG}: {'all pins match' if not bad else f'{bad} pin(s) differ'}")

@@ -304,7 +304,7 @@ async def test_missing_model_file_is_model_missing_and_starts_nothing(llama):
         assert e.value.code == "model_missing" and "Qwen3-4B-Q4_K_M.gguf" in e.value.message
         assert backend.process.pid is None and not llama["log"].exists()
         p = await backend.probe()
-        assert not p.reachable and p.installed == {"qwen3:1.7b"}
+        assert not p.reachable and p.installed == set(MODEL_FILES) - {"qwen3:4b"}
     finally:
         await backend.aclose()
 

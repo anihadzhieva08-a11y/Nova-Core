@@ -121,12 +121,19 @@ def _check_ollama(settings: Settings, rep: _Report) -> bool:
     return ready
 
 
-def cmd_setup(settings: Settings, gpu: bool, light: bool) -> int:
+def cmd_setup(settings: Settings, gpu: bool, light: bool, models_arg: str | None = None) -> int:
     """Download the pinned llama.cpp build and model, check their SHA-256 and install them.
     Does not switch the runtime: Ollama stays the default until NOVA_CORE_RUNTIME=llamacpp."""
     from nova_core.setup_engine import SetupError, setup_llamacpp
 
     models = ("qwen3:4b", "qwen3:1.7b") if light else ("qwen3:4b",)
+    if models_arg:  # --models: exactly these pinned models (Nova's offline installer uses qwen3:1.7b-q4)
+        from nova_core import pins
+        models = tuple(m.strip() for m in models_arg.split(",") if m.strip())
+        unknown = [m for m in models if m not in pins.MODELS]
+        if unknown or not models:
+            print(f"[FAIL] unknown model {', '.join(unknown) or '(none)'}; choose from {', '.join(pins.MODELS)}")
+            return 1
     try:
         # flush=True: every line shows at once, also when the output goes to a log file
         info = setup_llamacpp(settings.data_dir, settings.model_dir, variant="vulkan" if gpu else "cpu", models=models,
@@ -271,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--engine", choices=["llamacpp"], required=True)
     st.add_argument("--gpu", action="store_true", help="use the Vulkan build (graphics card) instead of the CPU build")
     st.add_argument("--light", action="store_true", help="also download the smaller qwen3:1.7b model")
+    st.add_argument("--models", help="exactly these models, comma separated (for example qwen3:1.7b-q4)")
     tok = sub.add_parser("token", help="manage the per-user API token")
     tok.add_argument("action", choices=["path", "show", "rotate"])
     args = parser.parse_args(argv)
@@ -288,5 +296,5 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         return cmd_doctor(settings, args.chat)
     if args.cmd == "setup":
-        return cmd_setup(settings, gpu=args.gpu, light=args.light)
+        return cmd_setup(settings, gpu=args.gpu, light=args.light, models_arg=args.models)
     return cmd_token(settings, args.action)

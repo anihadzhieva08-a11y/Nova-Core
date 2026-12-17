@@ -3,6 +3,15 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.15] - unreleased
+
+### Added
+- Model `qwen3:1.7b-q4`: the same small Qwen3 model as a 4-bit Q4_K_M file (1.28 GB, Apache-2.0,
+  from ggml-org at a fixed commit, size and SHA-256 pinned). It is the model that fits inside
+  Nova's planned offline installer (one file must stay under 2 GiB). llama.cpp runtime only.
+- `nova-core setup --engine llamacpp --models qwen3:1.7b-q4`: install exactly these pinned models.
+  Defaults are unchanged (Ollama, qwen3:4b).
+
 ## [0.1.14] - unreleased
 
 ### Fixed

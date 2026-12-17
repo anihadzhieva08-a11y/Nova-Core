@@ -15,7 +15,9 @@ from urllib.parse import urlparse
 
 HOST = "127.0.0.1"
 PORT = 8765
-SUPPORTED_MODELS: tuple[str, ...] = ("qwen3:4b", "qwen3:1.7b")
+# "qwen3:1.7b-q4" = the same small model in a smaller file (4-bit, 1.28 GB): it is the one that fits
+# inside Nova's offline installer. Only the llama.cpp runtime uses it.
+SUPPORTED_MODELS: tuple[str, ...] = ("qwen3:4b", "qwen3:1.7b", "qwen3:1.7b-q4")
 DEFAULT_MODEL = "qwen3:4b"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RUNTIMES: tuple[str, ...] = ("ollama", "llamacpp")
@@ -23,6 +25,7 @@ RUNTIMES: tuple[str, ...] = ("ollama", "llamacpp")
 MODEL_FILES: dict[str, str] = {
     "qwen3:4b": "Qwen3-4B-Q4_K_M.gguf",
     "qwen3:1.7b": "Qwen3-1.7B-Q8_0.gguf",
+    "qwen3:1.7b-q4": "Qwen3-1.7B-Q4_K_M.gguf",
 }
 LLAMA_PORT = 8766
 
