@@ -136,6 +136,22 @@ async def test_status_runtime_unavailable(client, backend):
     assert body["state"] == "runtime_unavailable" and body["ready"] is False
 
 
+async def test_status_busy_answering_is_still_ready(client, backend, app):
+    # While llama-server works on a long answer its /health can time out. That is not "down":
+    # status stays ready so the app does not tell the user the brain is off mid-answer.
+    backend.probe_result = RuntimeProbe(reachable=False, installed={"qwen3:4b", "qwen3:1.7b"})
+    app.state.engine._inflight["busy-test"] = object()
+    try:
+        body = (await client.get("/v1/status")).json()
+    finally:
+        app.state.engine._inflight.pop("busy-test", None)
+    assert body["state"] == "ready" and body["ready"] is True
+    assert body["runtime"]["problem"] == "busy answering a chat"
+    # With nothing in flight the same probe still means the runtime is really unavailable.
+    body = (await client.get("/v1/status")).json()
+    assert body["state"] == "runtime_unavailable" and body["ready"] is False
+
+
 async def test_status_model_missing(client, backend):
     backend.probe_result = RuntimeProbe(True, "0.13.0", {"qwen3:1.7b"}, set())
     body = (await client.get("/v1/status")).json()

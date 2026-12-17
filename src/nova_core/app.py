@@ -23,7 +23,7 @@ from nova_core.config import SUPPORTED_MODELS, Settings
 from nova_core.engine import ChatEngine, ChatInput, ModelBackend
 from nova_core.errors import NovaError
 from nova_core.llamacpp import LlamaCppClient, LlamaServerProcess
-from nova_core.ollama import OllamaClient
+from nova_core.ollama import OllamaClient, RuntimeProbe
 from nova_core.setup_engine import installed_llama_server
 from nova_core.storage import Store
 from nova_core.tools import ToolRegistry
@@ -231,6 +231,17 @@ def create_app(
             name: {"installed": name in probe.installed, "loaded": name in probe.loaded}
             for name in SUPPORTED_MODELS
         }
+        # A runtime that is busy answering a chat of THIS Core can be too slow to answer the health
+        # check (llama.cpp on a 2-core PC). It isn't gone: the app must not think the brain is off
+        # (Nova's live test caught that). Only when the probe failed without a known problem.
+        busy = not probe.reachable and not probe.problem and engine.inflight_count() > 0
+        if busy:
+            probe = RuntimeProbe(reachable=True, version=probe.version, installed=probe.installed,
+                                 loaded=probe.loaded, problem="busy answering a chat")
+            models = {
+                name: {"installed": name in probe.installed, "loaded": name in probe.loaded}
+                for name in SUPPORTED_MODELS
+            }
         if not probe.reachable:
             state = "runtime_unavailable"
         elif not models[settings.default_model]["installed"]:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nova-core"
-version = "0.1.15"
+version = "0.1.16"
 description = "Nova-Core: standalone local backend for the Nova assistant (Ollama, loopback-only API)"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -3,6 +3,16 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.16] - unreleased
+
+### Fixed
+- `/v1/status` no longer says "runtime_unavailable" while the llama.cpp engine is busy answering
+  a chat. On a slow CPU its health check can time out mid-answer; Nova then thought the brain was
+  off and the document fill-in stopped with "Turn on my AI brain". Status now stays ready with
+  `runtime.problem` "busy answering a chat" when a chat is in flight and the probe found no other
+  problem. With nothing in flight it still reports the runtime as unavailable.
+- Model comparison workflow installs exactly the compared models (`--models`).
+
 ## [0.1.15] - unreleased
 
 ### Added
