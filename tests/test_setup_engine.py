@@ -339,3 +339,10 @@ def test_damaged_engine_and_damaged_backup_still_repairs_by_download(tmp_path, p
     run(tmp_path, pinned)
     assert ENGINE_URL in pinned["state"]["requests"]
     assert (dest / "llama-server.exe").read_bytes() == b"MZ fake server" and leftovers(data) == []
+
+
+def test_setup_models_option_refuses_unknown_model(tmp_path, capsys, monkeypatch):
+    from nova_core.cli import main
+    monkeypatch.setenv("NOVA_CORE_DATA_DIR", str(tmp_path))
+    assert main(["setup", "--engine", "llamacpp", "--models", "qwen3:70b"]) == 1
+    assert "unknown model qwen3:70b" in capsys.readouterr().out

@@ -40,3 +40,12 @@ def test_env_overrides(tmp_path, monkeypatch):
     assert s.data_dir == tmp_path
     assert s.default_model == "qwen3:1.7b"
     assert s.allowed_origins == ("tauri://localhost", "http://localhost:1420")
+
+
+def test_small_q4_model_is_supported(tmp_path):
+    # Nova's offline installer ships the 4-bit file of the small model (qwen3:1.7b-q4)
+    from nova_core import pins
+    from nova_core.config import MODEL_FILES
+    assert Settings(data_dir=tmp_path, default_model="qwen3:1.7b-q4").default_model == "qwen3:1.7b-q4"
+    assert MODEL_FILES["qwen3:1.7b-q4"] == pins.MODELS["qwen3:1.7b-q4"]["file"] == "Qwen3-1.7B-Q4_K_M.gguf"
+    assert pins.MODELS["qwen3:1.7b-q4"]["size"] < 1_300_000_000

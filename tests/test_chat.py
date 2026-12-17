@@ -193,3 +193,9 @@ async def test_context_window_is_bounded(client, backend, settings):
 async def test_tools_endpoint(client):
     names = {t["name"] for t in (await client.get("/v1/tools")).json()["tools"]}
     assert {"get_current_time", "open_application", "create_reminder"} <= names
+
+
+async def test_small_q4_model_can_be_asked_for(client, backend):
+    r = await send(client, model="qwen3:1.7b-q4")
+    assert r.json()["model"] == "qwen3:1.7b-q4"
+    assert backend.calls[-1]["model"] == "qwen3:1.7b-q4"

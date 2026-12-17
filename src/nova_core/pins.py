@@ -38,6 +38,15 @@ MODELS: dict[str, dict] = {
         "sha256": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
         "license": "Apache-2.0 (https://huggingface.co/Qwen/Qwen3-1.7B-GGUF)",
     },
+    # The same model as 4-bit Q4_K_M from ggml-org (the llama.cpp project's own account), for
+    # Nova's offline installer. The Qwen account has no Q4_K_M file of the 1.7B model.
+    "qwen3:1.7b-q4": {
+        "file": "Qwen3-1.7B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf",
+        "size": 1_282_439_264,
+        "sha256": "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5",
+        "license": "Apache-2.0 (https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF)",
+    },
 }
 
 # Downloads may only come from (and be redirected to) these hosts, over https.
