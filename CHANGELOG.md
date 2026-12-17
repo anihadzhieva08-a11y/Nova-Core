@@ -3,6 +3,16 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.11] - unreleased
+
+### Added
+- Model comparison (ChatGPT's ask): `.github/workflows/model-eval.yml` (started by hand only) and
+  `scripts/eval_models.py` ask the held-out questions in `evals/heldout.json` (10 facts in
+  English, Dutch and Bulgarian, never used in other tests) several times per model, each in a new
+  chat, and report accuracy, reply language (also Russian/Ukrainian-only letters in Bulgarian),
+  latency and llama-server peak RAM per model and language. A measurement, not a gate. No change
+  to Core itself.
+
 ## [0.1.10] - unreleased
 
 ### Fixed
