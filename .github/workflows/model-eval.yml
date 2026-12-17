@@ -41,11 +41,13 @@ jobs:
         run: |
           if (Get-Command ollama -ErrorAction SilentlyContinue) { throw "ollama is installed on this runner" }
           Write-Host "OK: no ollama command."
-      - name: Setup (pinned CPU llama.cpp + both pinned Qwen3 models, checked)
+      - name: Setup (pinned CPU llama.cpp + the pinned models to compare, checked)
         run: |
-          nova-core setup --engine llamacpp --light
+          nova-core setup --engine llamacpp --models "$env:MODELS"  # exactly the models to compare
           if ($LASTEXITCODE -ne 0) { throw "setup failed" }
           Get-Content "$env:NOVA_CORE_DATA_DIR\engine\installed.json"
+        env:
+          MODELS: ${{ inputs.models }}
       - name: Block outbound network for Python, nova-core and llama-server
         run: |
           $python = (python -c "import sys; print(sys.executable)")
