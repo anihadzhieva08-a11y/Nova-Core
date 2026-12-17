@@ -55,6 +55,13 @@ def has_word(text: str, words: list[str]) -> bool:
 
 def language_check(text: str, lang: str, fact: dict) -> str:
     """Is the reply in the asked language? Returns "confirmed", "ambiguous" or "wrong"."""
+    others = {a.lower() for other in LANGS if other != lang for a in fact[other]["answers"]}
+    # A reply that is ONLY an answer every language writes the same way ("Au", "7", "Rome.") can't
+    # show a language, not even Bulgarian: it is ambiguous, not wrong (run 3: "Au" counted as wrong).
+    words = re.findall(r"\w+", text)
+    shared = {a.lower() for a in fact[lang]["answers"]} & others
+    if words and " ".join(words).lower() in shared:
+        return "ambiguous"
     if lang == "bg" and (NOT_BULGARIAN.search(text) or not CYRILLIC.search(text)):
         return "wrong"  # Russian/Ukrainian letters, or no Bulgarian (Cyrillic) letters at all
     # Ask Core's language check twice, with two different fallbacks. If both answers are the same,
@@ -64,7 +71,6 @@ def language_check(text: str, lang: str, fact: dict) -> str:
         return "confirmed" if seen == lang else "wrong"
     # No signal from everyday words. An expected answer word that ONLY this language uses for this
     # question ("zeven", not "7" or "Rome") still shows the language.
-    others = {a.lower() for other in LANGS if other != lang for a in fact[other]["answers"]}
     own = [a for a in fact[lang]["answers"] if a.lower() not in others]
     return "confirmed" if has_word(text, own) else "ambiguous"
 
@@ -167,7 +173,7 @@ def main() -> int:
     lines = ["## Model comparison (held-out questions, this CI runner)", "",
              f"{len(facts)} questions per language, each asked {args.repeats} times in a new chat.", "",
              "Language: confirmed = the reply shows the asked language, ambiguous = nothing tells "
-             "(\"Rome.\"), wrong = clearly another language.", "",
+             "(\"Rome.\", \"Au\"), wrong = clearly another language.", "",
              "| model | lang | right | lang confirmed | ambiguous | wrong lang | median | slowest | first answer | peak RAM |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for model, res in report["models"].items():
