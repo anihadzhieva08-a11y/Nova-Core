@@ -63,3 +63,12 @@ def test_language_wrong():
     assert check("The grass is green.", "nl", "grass_colour") == "wrong"
     assert check("Тревата е зелена.", "en", "grass_colour") == "wrong"
     assert check("Трава зелёная.", "bg", "grass_colour") == "wrong"  # Russian ё
+
+
+def test_shared_answer_alone_is_ambiguous_even_in_bulgarian():
+    # model comparison run 3: "Au" for the gold symbol in Bulgarian was counted as the wrong language
+    assert check("Au", "bg", "gold_symbol") == "ambiguous"
+    assert check("Au.", "bg", "gold_symbol") == "ambiguous"
+    assert check("7", "bg", "days_week") == "ambiguous"
+    assert check("Gold is Au.", "bg", "gold_symbol") == "wrong"  # English words around it
+    assert check("Символът на златото е Au.", "bg", "gold_symbol") == "confirmed"

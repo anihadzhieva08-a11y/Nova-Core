@@ -3,6 +3,13 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.14] - unreleased
+
+### Fixed
+- Model comparison: a reply that is only an answer every language writes the same way ("Au", "7")
+  is now "ambiguous", also in Bulgarian. Run 3 counted Qwen3-4B's "Au" for the gold symbol as the
+  wrong language. Tooling only; no change to Core itself.
+
 ## [0.1.13] - unreleased
 
 ### Fixed
