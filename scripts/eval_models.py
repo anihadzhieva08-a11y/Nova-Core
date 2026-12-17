@@ -6,9 +6,12 @@ Nova-Core (nova-core serve, NOVA_CORE_RUNTIME=llamacpp). Used by .github/workflo
 Every question is asked `repeats` times per model, each time in a NEW one-time chat (no history),
 with the question's language sent to Core (like the app does). Per model and language it measures:
   - accuracy: the answer contains one of the expected whole words
-  - in language: the reply is not clearly another language (Core's own language check; a short
-    answer without everyday words counts as fine), and a Bulgarian reply has no
-    Russian/Ukrainian-only letters (ё ы э і ї є ґ)
+  - language, with THREE outcomes (see language_check):
+      confirmed  the reply itself shows the asked language (its everyday words, or an expected answer
+                 word that only this language uses, like "zeven" or "groen")
+      ambiguous  nothing tells (a bare "Rome." or "7." is the same in English and Dutch)
+      wrong      the reply is clearly another language, a Bulgarian reply has no Cyrillic at all,
+                 or it has Russian/Ukrainian-only letters (ё ы э і ї є ґ)
   - latency: the model time of each answer (median and slowest), and the first answer (model load)
   - peak RAM of llama-server while that model runs (needs psutil; else "not measured")
 The report shows the misses with their (synthetic, made-up) question id and answer, never a token.
@@ -38,6 +41,8 @@ from nova_core.persona import detect_language  # noqa: E402
 
 BASE = "http://127.0.0.1:8765"
 NOT_BULGARIAN = re.compile("[ёыэіїєґЁЫЭІЇЄҐ]")
+CYRILLIC = re.compile("[\u0400-\u04ff]")
+LANGS = ("en", "nl", "bg")
 
 
 def has_word(text: str, words: list[str]) -> bool:
@@ -46,6 +51,22 @@ def has_word(text: str, words: list[str]) -> bool:
         if re.search(r"(?<![\w])" + re.escape(word) + r"(?![\w])", text, re.IGNORECASE):
             return True
     return False
+
+
+def language_check(text: str, lang: str, fact: dict) -> str:
+    """Is the reply in the asked language? Returns "confirmed", "ambiguous" or "wrong"."""
+    if lang == "bg" and (NOT_BULGARIAN.search(text) or not CYRILLIC.search(text)):
+        return "wrong"  # Russian/Ukrainian letters, or no Bulgarian (Cyrillic) letters at all
+    # Ask Core's language check twice, with two different fallbacks. If both answers are the same,
+    # the text itself decided (its words), not the fallback: that is a real signal.
+    seen = detect_language(text, fallback="en")
+    if seen == detect_language(text, fallback="nl"):
+        return "confirmed" if seen == lang else "wrong"
+    # No signal from everyday words. An expected answer word that ONLY this language uses for this
+    # question ("zeven", not "7" or "Rome") still shows the language.
+    others = {a.lower() for other in LANGS if other != lang for a in fact[other]["answers"]}
+    own = [a for a in fact[lang]["answers"] if a.lower() not in others]
+    return "confirmed" if has_word(text, own) else "ambiguous"
 
 
 class PeakMemory:
@@ -89,6 +110,8 @@ def main() -> int:
     ap.add_argument("--out", default="eval-report.json")
     ap.add_argument("--timeout", type=float, default=900)
     args = ap.parse_args()
+    # Windows consoles default to a code page without Cyrillic: print UTF-8 so "Жълт" can be shown.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     facts = json.loads(Path(args.questions).read_text(encoding="utf-8"))["facts"]
     token = load_or_create_token(Settings.from_env().token_path)
     c = httpx.Client(base_url=BASE, headers={"Authorization": f"Bearer {token}"}, trust_env=False, timeout=args.timeout)
@@ -99,8 +122,9 @@ def main() -> int:
         result: dict = {"languages": {}, "errors": 0}
         with PeakMemory() as memory:
             first = True
-            for lang in ("en", "nl", "bg"):
-                stats = {"asked": 0, "right": 0, "in_language": 0, "model_ms": [], "misses": []}
+            for lang in LANGS:
+                stats = {"asked": 0, "right": 0, "confirmed": 0, "ambiguous": 0, "wrong_language": 0,
+                         "model_ms": [], "misses": []}
                 for fact in facts:
                     item = fact[lang]
                     for _ in range(args.repeats):
@@ -121,22 +145,19 @@ def main() -> int:
                         text = body["message"]["content"]
                         stats["model_ms"].append(body["timings"]["model_ms"])
                         right = has_word(text, item["answers"])
-                        # A short answer ("Rome.", "Zeven.") has no everyday words to tell its language:
-                        # then it is not counted as the wrong language (fallback = the asked language).
-                        # Only a reply that is clearly another language (or has Russian/Ukrainian-only
-                        # letters in Bulgarian) counts as "wrong language".
-                        in_lang = detect_language(text, fallback=lang) == lang and not (lang == "bg" and NOT_BULGARIAN.search(text))
+                        language = language_check(text, lang, fact)
                         stats["right"] += right
-                        stats["in_language"] += in_lang
-                        if not right or not in_lang:
+                        stats["wrong_language" if language == "wrong" else language] += 1
+                        if not right or language == "wrong":
                             stats["misses"].append({"id": fact["id"], "kind": "wrong language" if right else "fact",
                                                     "answer": text[:100]})  # made-up public question
                 ms = stats.pop("model_ms")
                 stats["median_s"] = round(statistics.median(ms) / 1000, 1) if ms else None
                 stats["slowest_s"] = round(max(ms) / 1000, 1) if ms else None
                 result["languages"][lang] = stats
-                print(f"{model} {lang}: right {stats['right']}/{stats['asked']}, in language "
-                      f"{stats['in_language']}/{stats['asked']}, median {stats['median_s']} s", flush=True)
+                print(f"{model} {lang}: right {stats['right']}/{stats['asked']}, language confirmed "
+                      f"{stats['confirmed']} / ambiguous {stats['ambiguous']} / wrong {stats['wrong_language']}, "
+                      f"median {stats['median_s']} s", flush=True)
                 for miss in stats["misses"]:  # made-up public questions, so the answers may be shown
                     print(f"  miss ({miss['kind']}) {miss['id']}: {miss['answer']}", flush=True)
         result["peak_ram_mb"] = round(memory.peak_mb) if memory.measured else "not measured"
@@ -145,11 +166,14 @@ def main() -> int:
     Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     lines = ["## Model comparison (held-out questions, this CI runner)", "",
              f"{len(facts)} questions per language, each asked {args.repeats} times in a new chat.", "",
-             "| model | lang | right | in language | median | slowest | first answer | peak RAM |",
-             "|---|---|---|---|---|---|---|---|"]
+             "Language: confirmed = the reply shows the asked language, ambiguous = nothing tells "
+             "(\"Rome.\"), wrong = clearly another language.", "",
+             "| model | lang | right | lang confirmed | ambiguous | wrong lang | median | slowest | first answer | peak RAM |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for model, res in report["models"].items():
         for lang, s in res["languages"].items():
-            lines.append(f"| {model} | {lang} | {s['right']}/{s['asked']} | {s['in_language']}/{s['asked']} | "
+            lines.append(f"| {model} | {lang} | {s['right']}/{s['asked']} | {s['confirmed']} | {s['ambiguous']} | "
+                         f"{s['wrong_language']} | "
                          f"{s['median_s']} s | {s['slowest_s']} s | {res.get('first_answer_s')} s | {res['peak_ram_mb']}"
                          + (" MB |" if isinstance(res["peak_ram_mb"], int) else " |"))
     print("\n".join(lines))

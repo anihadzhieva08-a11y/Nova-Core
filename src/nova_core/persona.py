@@ -41,8 +41,10 @@ _TOOLS_EXHAUSTED = (
     "was and was not completed, based only on the tool results above."
 )
 
+# "is" and "we" are everyday words in BOTH languages, so they are in both lists and cancel out:
+# "Dit is goed" (dit) and "Mijn kat is ziek" (mijn) stay Dutch instead of becoming a tie.
 _NL_WORDS = frozenset(
-    "het een ik jij je niet wat hoe waarom wanneer dat dit zijn heb heeft ben mijn jouw voor met maar ook "
+    "is het een ik jij je niet wat hoe waarom wanneer dat dit zijn heb heeft ben mijn jouw voor met maar ook "
     "kun kunt kan wil graag alsjeblieft alstublieft bedankt dank goedemorgen goedemiddag hoi morgen vandaag "
     "nog weer van naar zou moet geen welke waar er de en te om uit wij we hebben zijn bent mag even "
     "dankjewel doei tot ziens".split()
