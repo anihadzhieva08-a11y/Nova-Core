@@ -28,3 +28,38 @@ def test_short_answer_is_not_wrong_language():
     # "Zeven." has no everyday words: with the asked language as fallback it is not counted as English
     assert eval_models.detect_language("Zeven.", fallback="nl") == "nl"
     assert eval_models.detect_language("The answer is seven.", fallback="nl") == "en"
+
+
+FACTS = {f["id"]: f for f in __import__("json").loads(
+    (Path(__file__).resolve().parents[1] / "evals" / "heldout.json").read_text(encoding="utf-8"))["facts"]}
+
+
+def check(text, lang, fact_id):
+    return eval_models.language_check(text, lang, FACTS[fact_id])
+
+
+def test_language_confirmed_by_everyday_words():
+    assert check("The capital of Italy is Rome.", "en", "capital_italy") == "confirmed"
+    assert check("De hoofdstad van Italië is Rome.", "nl", "capital_italy") == "confirmed"
+    assert check("Столицата на Италия е Рим.", "bg", "capital_italy") == "confirmed"
+    assert check("Vers gras is groen.", "nl", "grass_colour") == "confirmed"  # was "wrong" (run 2)
+
+
+def test_language_confirmed_by_a_word_only_that_language_uses():
+    assert check("Zeven.", "nl", "days_week") == "confirmed"
+    assert check("Seven.", "en", "days_week") == "confirmed"
+
+
+def test_one_word_shared_answer_is_ambiguous_not_counted_twice():
+    # ChatGPT's QA: a bare word must not count as "in language" for every language
+    assert check("Rome.", "en", "capital_italy") == "ambiguous"
+    assert check("Rome.", "nl", "capital_italy") == "ambiguous"
+    assert check("7.", "nl", "days_week") == "ambiguous"
+
+
+def test_language_wrong():
+    assert check("Yellow.", "bg", "grass_colour") == "wrong"  # no Cyrillic in a Bulgarian answer
+    assert check("Yellow.", "nl", "grass_colour") == "ambiguous"  # not Dutch-only, not clearly English
+    assert check("The grass is green.", "nl", "grass_colour") == "wrong"
+    assert check("Тревата е зелена.", "en", "grass_colour") == "wrong"
+    assert check("Трава зелёная.", "bg", "grass_colour") == "wrong"  # Russian ё

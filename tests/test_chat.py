@@ -153,6 +153,12 @@ async def test_english_with_one_cyrillic_name_stays_english(client, backend):
     ("Can you remind me to call Иван tomorrow?", "en"),
     ("Open Microsoft Teams alsjeblieft", "nl"),
     ("Kun je Иван morgen bellen?", "nl"),
+    # "is" is Dutch too (ChatGPT's QA of the model eval: "Vers gras is groen." counted as English)
+    ("Dit is goed", "nl"),
+    ("Mijn kat is ziek", "nl"),
+    ("Vers gras is groen. Het is mooi.", "nl"),
+    ("This is good", "en"),
+    ("It is my turn", "en"),
 ])
 def test_language_with_latin_product_names(text, expected):
     assert detect_language(text) == expected

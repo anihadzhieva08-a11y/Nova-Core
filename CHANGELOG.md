@@ -3,6 +3,19 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.13] - unreleased
+
+### Fixed
+- Language check: "is" is an everyday word in Dutch too, so it now counts for both languages
+  (like "we"). "Dit is goed" and "Mijn kat is ziek" were detected as English (a tie fell back to
+  English); now they are Dutch. "This is good" stays English.
+- Model comparison (ChatGPT's QA): the reply language now has three outcomes. Confirmed = the reply
+  shows the asked language (everyday words, or an answer word only that language uses, like
+  "zeven"); ambiguous = nothing tells ("Rome.", "7."); wrong = clearly another language, a
+  Bulgarian reply without Cyrillic, or Russian/Ukrainian-only letters. Before, a one-word answer
+  like "Yellow." counted as "in language" for every language. The run log is now printed as UTF-8
+  (run 2 crashed printing a Cyrillic miss on the Windows console).
+
 ## [0.1.12] - unreleased
 
 ### Fixed
