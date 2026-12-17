@@ -3,6 +3,14 @@
 All notable changes to Nova-Core. Versions follow [Semantic Versioning](https://semver.org/);
 the HTTP API has its own major version (`/v1`).
 
+## [0.1.12] - unreleased
+
+### Fixed
+- Model comparison: a short answer without everyday words ("Zeven.", "Rome.") was counted as the
+  wrong language (Core's check falls back to English). Now only a reply that is clearly another
+  language counts as wrong. Every miss is also printed in the run log (the report artifact can't
+  always be downloaded). Tooling only; no change to Core itself.
+
 ## [0.1.11] - unreleased
 
 ### Added

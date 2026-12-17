@@ -6,8 +6,9 @@ Nova-Core (nova-core serve, NOVA_CORE_RUNTIME=llamacpp). Used by .github/workflo
 Every question is asked `repeats` times per model, each time in a NEW one-time chat (no history),
 with the question's language sent to Core (like the app does). Per model and language it measures:
   - accuracy: the answer contains one of the expected whole words
-  - in language: the reply is in the asked language (Core's own language check), and a Bulgarian
-    reply has no Russian/Ukrainian-only letters (ё ы э і ї є ґ)
+  - in language: the reply is not clearly another language (Core's own language check; a short
+    answer without everyday words counts as fine), and a Bulgarian reply has no
+    Russian/Ukrainian-only letters (ё ы э і ї є ґ)
   - latency: the model time of each answer (median and slowest), and the first answer (model load)
   - peak RAM of llama-server while that model runs (needs psutil; else "not measured")
 The report shows the misses with their (synthetic, made-up) question id and answer, never a token.
@@ -120,7 +121,11 @@ def main() -> int:
                         text = body["message"]["content"]
                         stats["model_ms"].append(body["timings"]["model_ms"])
                         right = has_word(text, item["answers"])
-                        in_lang = detect_language(text) == lang and not (lang == "bg" and NOT_BULGARIAN.search(text))
+                        # A short answer ("Rome.", "Zeven.") has no everyday words to tell its language:
+                        # then it is not counted as the wrong language (fallback = the asked language).
+                        # Only a reply that is clearly another language (or has Russian/Ukrainian-only
+                        # letters in Bulgarian) counts as "wrong language".
+                        in_lang = detect_language(text, fallback=lang) == lang and not (lang == "bg" and NOT_BULGARIAN.search(text))
                         stats["right"] += right
                         stats["in_language"] += in_lang
                         if not right or not in_lang:
@@ -132,6 +137,8 @@ def main() -> int:
                 result["languages"][lang] = stats
                 print(f"{model} {lang}: right {stats['right']}/{stats['asked']}, in language "
                       f"{stats['in_language']}/{stats['asked']}, median {stats['median_s']} s", flush=True)
+                for miss in stats["misses"]:  # made-up public questions, so the answers may be shown
+                    print(f"  miss ({miss['kind']}) {miss['id']}: {miss['answer']}", flush=True)
         result["peak_ram_mb"] = round(memory.peak_mb) if memory.measured else "not measured"
         report["models"][model] = result
 

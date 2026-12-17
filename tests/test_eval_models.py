@@ -22,3 +22,9 @@ def test_not_bulgarian_letters():
     assert eval_models.NOT_BULGARIAN.search("Жёлтый")  # Russian
     assert eval_models.NOT_BULGARIAN.search("жовтий і")  # Ukrainian
     assert not eval_models.NOT_BULGARIAN.search("Цвят на узрелия банан е жълт.")
+
+
+def test_short_answer_is_not_wrong_language():
+    # "Zeven." has no everyday words: with the asked language as fallback it is not counted as English
+    assert eval_models.detect_language("Zeven.", fallback="nl") == "nl"
+    assert eval_models.detect_language("The answer is seven.", fallback="nl") == "en"
